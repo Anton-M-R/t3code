@@ -282,6 +282,29 @@ export const make = Effect.gen(function* () {
 
   const fail = (message: string) => new DesktopCliCommandError({ message });
   const exists = (target: string) => fs.exists(target).pipe(Effect.orElseSucceed(() => false));
+
+  // Every T3 home's launcher carries the same marker, so the code below could replace or remove the
+  // official app's link.
+  if (environment.isEtraBuild) {
+    const unavailable = Effect.fail(
+      fail(`ETRA Workbench leaves t3 to the official app. Run its own launcher at ${launcher}.`),
+    );
+    return DesktopCliCommand.of({
+      state: exists(launcher).pipe(
+        Effect.map((present) => ({
+          supported: false,
+          installedPath: null,
+          onPath: false,
+          launcherPath: present ? launcher : null,
+        })),
+      ),
+      install: unavailable,
+      uninstall: unavailable,
+      addToPath: unavailable,
+      installOnFirstLaunch: Effect.void,
+    });
+  }
+
   // Read before this launch writes either one: an app that ran before left its launcher or
   // settings. Its user may have removed t3 or chosen another, so only Settings installs there.
   const freshInstall =
@@ -721,8 +744,6 @@ export const make = Effect.gen(function* () {
 
   const installOnFirstLaunch: DesktopCliCommand["Service"]["installOnFirstLaunch"] = Effect.gen(
     function* () {
-      // `t3` belongs to the official app; the ETRA build only links it from Settings.
-      if (environment.isEtraBuild) return;
       if (!environment.isPackaged || (yield* exists(firstLaunchMarker))) return;
       // Mark first so a failed or removed install is never retried behind the user's back.
       yield* fs.writeFileString(firstLaunchMarker, "");

@@ -196,12 +196,6 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       yield* later.installOnFirstLaunch;
       expect(yield* fs.exists(path.join(laterHome, ".local", "bin", "t3"))).toBe(false);
 
-      // ETRA Workbench leaves the t3 name to the official app.
-      const etraHome = yield* fs.makeTempDirectoryScoped();
-      const etra = yield* commandIn({ home: etraHome, env, isEtraBuild: true });
-      yield* etra.installOnFirstLaunch;
-      expect(yield* fs.exists(path.join(etraHome, ".local", "bin", "t3"))).toBe(false);
-
       // An app that ran before left its settings or launcher. Its user may have removed t3 or
       // chosen another, so first launch leaves it to Settings, where Install still works.
       for (const left of ["userdata/desktop-settings.json", "bin/t3"]) {
@@ -215,6 +209,39 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         expect(yield* fs.exists(upgradedLink)).toBe(false);
         expect((yield* upgraded.install).installedPath).toBe(upgradedLink);
       }
+    }),
+  );
+
+  it.effect("ETRA Workbench keeps its own launcher and never touches the official t3", () =>
+    Effect.gen(function* () {
+      const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const baseDir = path.join(home, "etra");
+      const link = path.join(home, ".local", "bin", "t3");
+      const launcher = path.join(baseDir, "bin", "t3");
+      yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
+      yield* fs.writeFileString(launcher, `#!/bin/sh\n# ${DesktopCliShim.MARKER}\n`);
+      const etra = yield* commandIn({ home, baseDir, env, isEtraBuild: true });
+
+      // With no official command yet, ETRA still leaves the name free.
+      yield* etra.installOnFirstLaunch;
+      yield* Effect.flip(etra.install);
+      expect(yield* fs.exists(link)).toBe(false);
+
+      yield* (yield* commandIn({ home, env })).install;
+      yield* Effect.flip(etra.install);
+      yield* Effect.flip(etra.addToPath);
+      yield* Effect.flip(etra.uninstall);
+      expect(yield* fs.readLink(link)).toBe(path.join(home, ".t3", "bin", "t3"));
+      expect(yield* fs.exists(path.join(home, ".zshrc"))).toBe(false);
+      expect(yield* etra.state).toEqual({
+        supported: false,
+        installedPath: null,
+        onPath: false,
+        launcherPath: launcher,
+      });
     }),
   );
 

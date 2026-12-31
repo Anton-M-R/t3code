@@ -98,8 +98,9 @@ Run `vp run dist:desktop:artifact --help` for `--arch`, `--signed`, and `--keep-
 
 `node_modules/.bin/vp run dist:desktop:etra` writes an unsigned local Mac app to `release/etra/mac-arm64/ETRA Workbench.app` (`release/etra/mac/` on Intel). It runs beside the official app and never updates itself: rebuild to update. Do not distribute it.
 
-- `T3CODE_HOME` holds all of its state, including the Chromium profile, and defaults to `~/Library/Application Support/ETRA Fork/t3`. The app refuses to start on `~/.t3`, inside `~/.t3/userdata`, or on a relative path.
+- `T3CODE_HOME` holds all of its state, including the Chromium profile, and defaults to `~/Library/Application Support/ETRA Fork/t3`. The app refuses to start on a relative path, or on a home that leads to the official app's data, also through a symlink or a different letter case.
 - The local server inherits the app's environment, so pass `T3_ETRA_*` by running `Contents/MacOS/ETRA Workbench` directly.
+- It never installs or removes the global `t3` command. Its own launcher is `bin/t3` in its home.
 - It does not claim `t3code://` links, so sign-in flows that return through one open the official app.
 - Each rebuild has a new ad hoc signature, so macOS can ask again for Keychain access and privacy permissions.
 

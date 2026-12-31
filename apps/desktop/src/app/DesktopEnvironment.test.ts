@@ -3,7 +3,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
@@ -113,6 +116,7 @@ describe("DesktopEnvironment", () => {
       for (const home of [
         "/Users/alice/.t3",
         "/Users/alice/.t3/",
+        "/Users/alice/.T3",
         "/Users/alice/etra/../.t3",
         "/Users/alice/.t3/userdata",
         "/Users/alice/.t3/userdata/etra",
@@ -122,5 +126,72 @@ describe("DesktopEnvironment", () => {
         assert.isTrue(Exit.isFailure(exit), home);
       }
     }),
+  );
+
+  it.effect("refuses an ETRA home that reaches official data through another path", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const user = yield* fs.makeTempDirectoryScoped({ prefix: "t3-etra-home-" });
+      const official = path.join(user, ".t3");
+      const support = path.join(user, "Library", "Application Support");
+      yield* fs.makeDirectory(path.join(official, "userdata"), { recursive: true });
+      yield* fs.makeDirectory(path.join(official, "bin"));
+      yield* fs.makeDirectory(path.join(support, "t3code-v2"), { recursive: true });
+      const start = (T3CODE_HOME?: string) =>
+        Effect.exit(
+          makeEnvironment(
+            { isPackaged: true, appName: "ETRA Workbench", homeDirectory: user },
+            { T3CODE_HOME },
+          ),
+        );
+      const link = Effect.fnUntraced(function* (target: string, from: string) {
+        yield* fs.makeDirectory(path.dirname(from), { recursive: true });
+        yield* fs.symlink(target, from);
+      });
+
+      yield* link(official, path.join(user, "alias"));
+      yield* link(path.join(official, "userdata"), path.join(user, "state-link/userdata"));
+      yield* link(path.join(official, "bin"), path.join(user, "bin-link/bin"));
+      yield* link(support, path.join(user, "desktop-link/desktop"));
+      yield* link(path.join(support, "t3code-v2"), path.join(user, "profile/desktop/t3code-v2"));
+      yield* link(path.join(user, "gone"), path.join(user, "dangling/userdata"));
+      const refused = ["alias", "alias/userdata/new", "state-link", "bin-link", "desktop-link"];
+      refused.push("profile", "dangling");
+      // Only a case-insensitive volume finds the official home under this name.
+      if (yield* fs.exists(path.join(user, ".T3"))) refused.push(".T3", ".T3/USERDATA/new");
+      for (const home of refused) {
+        assert.isTrue(Exit.isFailure(yield* start(path.join(user, home))), home);
+      }
+
+      // Moving the private state to another disk stays possible.
+      yield* fs.makeDirectory(path.join(user, "disk"));
+      yield* link(path.join(user, "disk"), path.join(user, "moved/userdata"));
+      assert.isTrue(Exit.isSuccess(yield* start(path.join(user, "moved"))));
+
+      assert.isTrue(Exit.isSuccess(yield* start()));
+      yield* link(official, path.join(support, "ETRA Fork/t3"));
+      assert.isTrue(Exit.isFailure(yield* start()));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("ignores development overrides in a packaged ETRA build", () =>
+    Effect.gen(function* () {
+      const environment = yield* makeEnvironment(
+        { isPackaged: true, appName: "ETRA Workbench" },
+        {
+          T3CODE_HOME: "/private/etra",
+          VITE_DEV_SERVER_URL: "http://localhost:5173",
+          T3CODE_DESKTOP_USER_DATA_DIR: "/Users/alice/Library/Application Support/t3code-v2",
+        },
+      );
+
+      assert.isFalse(environment.isDevelopment);
+      assert.isTrue(Option.isNone(environment.devServerUrl));
+      assert.equal(
+        yield* DesktopUserData.resolveUserDataPath(environment),
+        "/private/etra/desktop/t3code-v2",
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

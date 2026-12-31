@@ -400,16 +400,16 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
-  it.effect("accepts ETRA Workbench only as an unsigned Mac build", () =>
+  it.effect("accepts ETRA Workbench only as a fresh, unsigned Mac build", () =>
     Effect.gen(function* () {
-      const resolve = (platform: "mac" | "linux", signed: boolean) =>
+      const resolve = (platform: "mac" | "linux", signed: boolean, skipBuild = false) =>
         resolveBuildOptions({
           platform: Option.some(platform),
           target: Option.none(),
           arch: Option.some("x64"),
           buildVersion: Option.none(),
           outputDir: Option.none(),
-          skipBuild: Option.none(),
+          skipBuild: skipBuild ? Option.some(true) : Option.none(),
           keepStage: Option.none(),
           signed: Option.some(signed),
           verbose: Option.none(),
@@ -422,6 +422,16 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.isTrue((yield* resolve("mac", false)).etra);
       assert.isTrue(Exit.isFailure(yield* Effect.exit(resolve("mac", true))));
       assert.isTrue(Exit.isFailure(yield* Effect.exit(resolve("linux", false))));
+      // Older bundles would run as the official app under the ETRA name.
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(resolve("mac", false, true))));
+      const skippedByEnv = resolve("mac", false).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { T3CODE_DESKTOP_SKIP_BUILD: "true" } }),
+          ),
+        ),
+      );
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(skippedByEnv)));
     }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
   );
 

@@ -327,6 +327,7 @@ describe("DesktopBackendConfiguration", () => {
         T3_ETRA_BRIDGE: "/etra/bridge",
         T3_ETRA_ISOLATE: "/etra/isolate",
       };
+      const hostEnv = { ...etraEnv, VITE_DEV_SERVER_URL: "http://localhost:5173" };
 
       const config = yield* Effect.gen(function* () {
         const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
@@ -341,13 +342,14 @@ describe("DesktopBackendConfiguration", () => {
             Layer.provideMerge(layerEnvironment(baseDir, { appName: "ETRA Workbench" })),
           ),
         ),
-        Effect.provideService(HostProcess.Environment, etraEnv),
+        Effect.provideService(HostProcess.Environment, hostEnv),
       );
 
       const backendEnv: Record<string, string | undefined> = {
-        ...(config.extendEnv ? etraEnv : {}),
+        ...(config.extendEnv ? hostEnv : {}),
         ...config.env,
       };
+      assert.isUndefined(backendEnv.VITE_DEV_SERVER_URL);
       assert.deepInclude(backendEnv, { ...etraEnv, T3CODE_HOME: baseDir });
       assert.equal(config.bootstrap.t3Home, baseDir);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

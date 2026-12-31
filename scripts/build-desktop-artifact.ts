@@ -1841,10 +1841,10 @@ export const resolveMockUpdateServerPort = Effect.fn("resolveMockUpdateServerPor
 
 class UnsupportedEtraBuildError extends Schema.TaggedError<UnsupportedEtraBuildError>()(
   "UnsupportedEtraBuildError",
-  { platform: BuildPlatform, signed: Schema.Boolean },
+  { platform: BuildPlatform, signed: Schema.Boolean, skipBuild: Schema.Boolean },
 ) {
   override get message(): string {
-    return `${ETRA_PRODUCT_NAME} is an unsigned local Mac build (got platform ${this.platform}, signed ${String(this.signed)}).`;
+    return `${ETRA_PRODUCT_NAME} is a fresh, unsigned local Mac build (got platform ${this.platform}, signed ${String(this.signed)}, skip-build ${String(this.skipBuild)}).`;
   }
 }
 
@@ -1890,8 +1890,9 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
   const keepStage = resolveBooleanFlag(input.keepStage, env.keepStage);
   const signed = resolveBooleanFlag(input.signed, env.signed);
   const verbose = resolveBooleanFlag(input.verbose, env.verbose);
-  if (input.etra && (platform !== "mac" || signed)) {
-    return yield* new UnsupportedEtraBuildError({ platform, signed });
+  // Bundles from before the fork would run as the official app under the ETRA name.
+  if (input.etra && (platform !== "mac" || signed || skipBuild)) {
+    return yield* new UnsupportedEtraBuildError({ platform, signed, skipBuild });
   }
 
   const mockUpdates = resolveBooleanFlag(input.mockUpdates, env.mockUpdates);
