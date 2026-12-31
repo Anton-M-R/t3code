@@ -94,6 +94,21 @@ vp run dist:desktop:win
 
 Run `vp run dist:desktop:artifact --help` for `--arch`, `--signed`, and `--keep-stage`.
 
+### ETRA Workbench (fork app)
+
+`node_modules/.bin/vp run dist:desktop:etra` writes an unsigned local Mac app to `release/etra/mac-arm64/ETRA Workbench.app` (`release/etra/mac/` on Intel). It runs beside the official app and never updates itself: rebuild to update. Do not distribute it.
+
+- `T3CODE_HOME` holds all of its state, including the Chromium profile, and defaults to `~/Library/Application Support/ETRA Fork/t3`. The app refuses to start on `~/.t3`, inside `~/.t3/userdata`, or on a relative path.
+- The local server inherits the app's environment, so pass `T3_ETRA_*` by running `Contents/MacOS/ETRA Workbench` directly.
+- It does not claim `t3code://` links, so sign-in flows that return through one open the official app.
+- Each rebuild has a new ad hoc signature, so macOS can ask again for Keychain access and privacy permissions.
+
+Check a build on a temporary home before you use it:
+
+```sh
+node scripts/smoke-desktop-app.ts --executable "release/etra/mac-arm64/ETRA Workbench.app/Contents/MacOS/ETRA Workbench"
+```
+
 ### Linux AppImage prerequisites
 
 Build on Linux (the browser-secret helper links against `libsecret`). Install Rust stable (`rustup`), C/C++ build tools, `libsecret` dev headers, `pkg-config`, ImageMagick, and Electron runtime libs (`gtk3`, `nss`, `alsa`, `gbm`):

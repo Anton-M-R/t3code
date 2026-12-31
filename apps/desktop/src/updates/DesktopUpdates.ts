@@ -377,6 +377,7 @@ function shouldBroadcastDownloadProgress(
 
 function getAutoUpdateDisabledReason(args: {
   policy: DesktopUpdatePolicy.UpdatePolicy;
+  isEtraBuild: boolean;
   isDevelopment: boolean;
   isPackaged: boolean;
   platform: NodeJS.Platform;
@@ -386,6 +387,10 @@ function getAutoUpdateDisabledReason(args: {
   disabledByEnv: boolean;
   hasUpdateFeedConfig: boolean;
 }): string | null {
+  // Every T3 Code feed serves the official app, which would replace the fork.
+  if (args.isEtraBuild) {
+    return "ETRA Workbench does not update itself. Rebuild it from the fork.";
+  }
   if (args.policy.mode === "off") {
     return args.policy.message ?? "Updates are turned off on this machine.";
   }
@@ -534,6 +539,7 @@ export const make = Effect.gen(function* () {
     return Option.fromNullishOr(
       getAutoUpdateDisabledReason({
         policy,
+        isEtraBuild: environment.isEtraBuild,
         isDevelopment: environment.isDevelopment,
         isPackaged: environment.isPackaged,
         platform: environment.platform,

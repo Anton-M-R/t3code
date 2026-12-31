@@ -23,12 +23,19 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 const environmentFor = (
   path: Path.Path,
-  input: { home: string; baseDir: string; platform?: NodeJS.Platform; isPackaged?: boolean },
+  input: {
+    home: string;
+    baseDir: string;
+    platform?: NodeJS.Platform;
+    isPackaged?: boolean;
+    isEtraBuild?: boolean;
+  },
 ) =>
   DesktopEnvironment.DesktopEnvironment.of({
     path,
     platform: input.platform ?? "linux",
     isPackaged: input.isPackaged ?? true,
+    isEtraBuild: input.isEtraBuild ?? false,
     homeDirectory: input.home,
     baseDir: input.baseDir,
     stateDir: path.join(input.baseDir, "userdata"),
@@ -43,6 +50,7 @@ const commandIn = (
     baseDir?: string;
     platform?: NodeJS.Platform;
     isPackaged?: boolean;
+    isEtraBuild?: boolean;
     env?: NodeJS.ProcessEnv;
     /** Turns WSL-only mode on for this distro. */
     wslOnly?: string;
@@ -187,6 +195,12 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       yield* later.uninstall;
       yield* later.installOnFirstLaunch;
       expect(yield* fs.exists(path.join(laterHome, ".local", "bin", "t3"))).toBe(false);
+
+      // ETRA Workbench leaves the t3 name to the official app.
+      const etraHome = yield* fs.makeTempDirectoryScoped();
+      const etra = yield* commandIn({ home: etraHome, env, isEtraBuild: true });
+      yield* etra.installOnFirstLaunch;
+      expect(yield* fs.exists(path.join(etraHome, ".local", "bin", "t3"))).toBe(false);
 
       // An app that ran before left its settings or launcher. Its user may have removed t3 or
       // chosen another, so first launch leaves it to Settings, where Install still works.

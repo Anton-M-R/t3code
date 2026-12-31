@@ -36,6 +36,8 @@ import {
   resolveWebAssetBrandForChannel,
   type WebAssetBrand,
 } from "./lib/brand-assets.ts";
+import { ETRA_PRODUCT_NAME } from "../apps/desktop/src/app/etraBuild.ts";
+import { toEtraBuildConfig } from "./lib/etra-desktop-build.ts";
 import { getDefaultBuildArch } from "./lib/build-target-arch.ts";
 import {
   findInlinedExternalPackages,
@@ -194,6 +196,7 @@ interface BuildCliInput {
   readonly mockUpdates: Option.Option<boolean>;
   readonly mockUpdateServerPort: Option.Option<number>;
   readonly wslRuntime: Option.Option<string>;
+  readonly etra: boolean;
 }
 
 function detectHostBuildPlatform(hostPlatform: string): typeof BuildPlatform.Type | undefined {
@@ -991,10 +994,12 @@ interface ResolvedBuildOptions {
   readonly mockUpdates: boolean;
   readonly mockUpdateServerPort: number | undefined;
   readonly wslRuntime: string | undefined;
+  readonly etra: boolean;
 }
 
 interface StagePackageJson {
   readonly name: string;
+  readonly productName?: string;
   readonly version: string;
   readonly buildVersion: string;
   readonly t3codeCommitHash: string;
@@ -1834,6 +1839,15 @@ export const resolveMockUpdateServerPort = Effect.fn("resolveMockUpdateServerPor
   return yield* decodeMockUpdateServerPort(port);
 });
 
+class UnsupportedEtraBuildError extends Schema.TaggedError<UnsupportedEtraBuildError>()(
+  "UnsupportedEtraBuildError",
+  { platform: BuildPlatform, signed: Schema.Boolean },
+) {
+  override get message(): string {
+    return `${ETRA_PRODUCT_NAME} is an unsigned local Mac build (got platform ${this.platform}, signed ${String(this.signed)}).`;
+  }
+}
+
 export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
   input: BuildCliInput,
 ) {
@@ -1876,6 +1890,9 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
   const keepStage = resolveBooleanFlag(input.keepStage, env.keepStage);
   const signed = resolveBooleanFlag(input.signed, env.signed);
   const verbose = resolveBooleanFlag(input.verbose, env.verbose);
+  if (input.etra && (platform !== "mac" || signed)) {
+    return yield* new UnsupportedEtraBuildError({ platform, signed });
+  }
 
   const mockUpdates = resolveBooleanFlag(input.mockUpdates, env.mockUpdates);
   const configuredMockUpdateServerPort = Option.getOrUndefined(env.mockUpdateServerPort);
@@ -1905,6 +1922,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     mockUpdates,
     mockUpdateServerPort,
     wslRuntime,
+    etra: input.etra,
   } satisfies ResolvedBuildOptions;
 });
 
@@ -4174,7 +4192,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     options.platform,
     stageResourcesDir,
     {
-      macIconPng: path.join(repoRoot, iconAssets.macIconPng),
+      // The blueprint icon tells the two apps apart in the Dock.
+      macIconPng: path.join(
+        repoRoot,
+        options.etra ? BRAND_ASSET_PATHS.developmentDesktopIconPng : iconAssets.macIconPng,
+      ),
       linuxIconPng: path.join(repoRoot, iconAssets.linuxIconPng),
       windowsIconIco: path.join(repoRoot, iconAssets.windowsIconIco),
     },
@@ -4244,6 +4266,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       : undefined;
   const stagePackageJson: StagePackageJson = {
     name: "t3code",
+    ...(options.etra ? { productName: ETRA_PRODUCT_NAME } : {}),
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
@@ -4273,7 +4296,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
       options.platform === "mac" ? yield* macOfficeUnpackPatterns(repoRoot, stageAppDir) : [],
-    ),
+    ).pipe(Effect.map((config) => (options.etra ? toEtraBuildConfig(config) : config))),
     dependencies: stageDependencies,
     devDependencies: {
       electron: electronVersion,
@@ -4586,6 +4609,12 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
       "Path to the Linux CLI release archive (t3-<version>-linux-x64.tar.gz) to embed as the WSL runtime of a Windows build (env: T3CODE_DESKTOP_WSL_RUNTIME).",
     ),
     Flag.optional,
+  ),
+  etra: Flag.Boolean("etra").pipe(
+    Flag.withDescription(
+      `Build the local ${ETRA_PRODUCT_NAME} fork app, which shares no state or updates with T3 Code.`,
+    ),
+    Flag.withDefault(false),
   ),
 }).pipe(
   Command.withDescription("Build a desktop artifact for T3 Code."),

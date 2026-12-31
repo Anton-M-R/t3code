@@ -69,6 +69,7 @@ function layerEnvironment(
     readonly platform?: NodeJS.Platform;
     readonly resourcesPath?: string;
     readonly appVersion?: string;
+    readonly appName?: string;
     readonly processArch?: NodeJS.Architecture;
     readonly otlpTracesUrl?: string;
     readonly otlpMetricsUrl?: string;
@@ -81,6 +82,7 @@ function layerEnvironment(
     platform: options?.platform ?? "darwin",
     processArch: options?.processArch ?? "x64",
     appVersion: options?.appVersion ?? "1.2.3",
+    appName: options?.appName,
     appPath: options?.appPath ?? "/repo",
     isPackaged: options?.isPackaged ?? true,
     resourcesPath: options?.resourcesPath ?? "/missing/resources",
@@ -309,6 +311,45 @@ describe("DesktopBackendConfiguration", () => {
         ...config.env,
       };
       assert.isUndefined(backendEnv.__COMPAT_LAYER);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("resolvePrimary gives the ETRA backend its settings and its own T3 home", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-backend-config-test-",
+      });
+      const etraEnv = {
+        T3_ETRA_PROVIDER_MODE: "normal",
+        T3_ETRA_PROJECT_IDS: '["project"]',
+        T3_ETRA_REGISTRY: "/etra/registry.json",
+        T3_ETRA_BRIDGE: "/etra/bridge",
+        T3_ETRA_ISOLATE: "/etra/isolate",
+      };
+
+      const config = yield* Effect.gen(function* () {
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+        return yield* configuration.resolvePrimary;
+      }).pipe(
+        Effect.provide(
+          layerBackendConfiguration().pipe(
+            Layer.provideMerge(layerServerExposure),
+            Layer.provideMerge(DesktopAppSettings.layerTest()),
+            Layer.provideMerge(DesktopWslEnvironment.layerTest()),
+            Layer.provideMerge(DesktopWslServerTree.layerTest()),
+            Layer.provideMerge(layerEnvironment(baseDir, { appName: "ETRA Workbench" })),
+          ),
+        ),
+        Effect.provideService(HostProcess.Environment, etraEnv),
+      );
+
+      const backendEnv: Record<string, string | undefined> = {
+        ...(config.extendEnv ? etraEnv : {}),
+        ...config.env,
+      };
+      assert.deepInclude(backendEnv, { ...etraEnv, T3CODE_HOME: baseDir });
+      assert.equal(config.bootstrap.t3Home, baseDir);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

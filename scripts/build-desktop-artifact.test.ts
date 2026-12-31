@@ -11,6 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -27,6 +28,7 @@ import {
   packWindowsServerAsar,
   pruneOnnxBindings,
   renderMacPasskeyEntitlements,
+  resolveBuildOptions,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
@@ -52,6 +54,7 @@ import {
   ReleasePackageManifestError,
   releasePackageFiles,
 } from "./update-release-package-versions.ts";
+import { toEtraBuildConfig } from "./lib/etra-desktop-build.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
@@ -363,6 +366,63 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         ),
       ),
     ),
+  );
+
+  it.effect("builds ETRA Workbench apart from the official app and without an update feed", () =>
+    Effect.gen(function* () {
+      const official = yield* createBuildConfig(
+        "mac",
+        "dir",
+        "0.0.33",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const config = toEtraBuildConfig(official);
+
+      assert.isNotNull(official.publish);
+      assert.isNull(config.publish);
+      assert.equal(config.appId, "local.etra.t3code");
+      assert.equal(config.productName, "ETRA Workbench");
+      // Claiming t3code:// or web links would take sign-in links from the official app.
+      const mac = config.mac as { readonly extendInfo: Record<string, unknown> };
+      assert.notProperty(mac, "protocols");
+      assert.notProperty(mac.extendInfo, "CFBundleDocumentTypes");
+      assert.property(mac.extendInfo, "NSMicrophoneUsageDescription");
+      assert.equal(config.afterPack, official.afterPack);
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("accepts ETRA Workbench only as an unsigned Mac build", () =>
+    Effect.gen(function* () {
+      const resolve = (platform: "mac" | "linux", signed: boolean) =>
+        resolveBuildOptions({
+          platform: Option.some(platform),
+          target: Option.none(),
+          arch: Option.some("x64"),
+          buildVersion: Option.none(),
+          outputDir: Option.none(),
+          skipBuild: Option.none(),
+          keepStage: Option.none(),
+          signed: Option.some(signed),
+          verbose: Option.none(),
+          mockUpdates: Option.none(),
+          mockUpdateServerPort: Option.none(),
+          wslRuntime: Option.none(),
+          etra: true,
+        });
+
+      assert.isTrue((yield* resolve("mac", false)).etra);
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(resolve("mac", true))));
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(resolve("linux", false))));
+    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
   );
 
   it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>
