@@ -37,6 +37,7 @@ if (fs.existsSync(path + ".unmanaged")) {
   console.log('{"managed":false}');
   process.exit(0);
 }
+if (request.op === "capture" && fs.existsSync(path + ".unsaved")) process.exit(1);
 if (request.op === "capture" && fs.existsSync(path + ".rotate")) fs.writeFileSync(path + ".replace", "");
 if (fs.existsSync(path + ".warn")) {
   if (request.resume) console.error("etra-t3: not saved: .secret");
@@ -353,6 +354,47 @@ it.effect(
         Story.succeed(Provider.openSession),
         Story.turnStarts(parent),
       );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each(["failed save", "restart of the same run"] as const)(
+  "replaces a normal provider after a %s",
+  (cause) =>
+    Effect.gen(function* () {
+      const { registry, fs } = yield* fixture;
+      vi.stubEnv("T3_ETRA_PROVIDER_MODE", "normal");
+      const run = Story.make({ name: "etra", providers: { codex: { scriptOpenSession: true } } });
+      const opens = [
+        Story.call(Provider.openSession, { threadId: parent }),
+        Story.succeed(Provider.openSession),
+        ...Story.turnStarts(parent),
+      ];
+      const first = [
+        Story.when(Thread.create(parent)),
+        Story.when(Thread.send(parent, "First")),
+        ...opens,
+        Story.emit(Provider.turnCompleted(parent)),
+      ];
+      if (cause === "restart of the same run")
+        return yield* run(
+          ...first,
+          Story.when(Thread.send(parent, "Second")),
+          ...Story.turnStarts(parent),
+          Story.when(Thread.restart(parent, "Second, corrected")),
+          ...Story.turnInterrupts(parent),
+          ...opens,
+        );
+      yield* fs.writeFileString(registry + ".unsaved", "");
+      const reported = yield* run(
+        ...first,
+        ...Array.from({ length: 5 }, () => Story.advance("1 minute")),
+        Story.projection(parent, () => vi.stubEnv("T3_ETRA_REGISTRY", registry + ".fixed")),
+        Story.when(Thread.send(parent, "Second")),
+        ...opens,
+        Story.emit(Provider.turnCompleted(parent)),
+      ).pipe(Effect.flip);
+      // The report lists the save that failed on purpose. Every step passed.
+      assert.match(reported.reason, /^failed outbox effects: checkpoint\.capture/);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

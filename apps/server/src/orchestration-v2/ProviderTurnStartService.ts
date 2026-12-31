@@ -1056,15 +1056,21 @@ export const layer: Layer.Layer<
         Effect.gen(function* () {
           // Resume can restore a missing directory. Stop any previous process
           // for this conversation before the bridge can put files back there.
-          // A signed-in provider whose last turn completed stays: its background work
-          // reports to the next turn, and a replaced folder makes open start a new one.
+          // A signed-in provider stays after a completed and saved turn: its background
+          // work reports to the next one, and a replaced folder makes open start a new one.
           if (supportsWriter && (yield* EtraWorkspace.configured)) {
             const previous = new Set([
               run.providerInstanceId,
               ...projection.providerThreads.map((thread) => thread.providerInstanceId),
             ]);
             const lastRun = projection.runs.findLast((other) => other.ordinal < run.ordinal);
-            if (normal && lastRun?.status === "completed") previous.delete(run.providerInstanceId);
+            if (
+              normal &&
+              run.startedAt === null &&
+              lastRun?.status === "completed" &&
+              lastRun.checkpointId !== null
+            )
+              previous.delete(run.providerInstanceId);
             for (const instance of previous) {
               const id = isolatedSession(instance);
               if (!(yield* providerSessions.isLive(id))) continue;
