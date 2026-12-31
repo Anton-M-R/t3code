@@ -323,6 +323,39 @@ it.effect("uses the chosen providers and the same writer across normal mode swit
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect(
+  "keeps a provider and its background work between turns, but not after an ignored Stop",
+  () =>
+    Effect.gen(function* () {
+      const { root } = yield* fixture;
+      vi.stubEnv("T3_ETRA_PROVIDER_MODE", "normal");
+      const run = Story.make({ name: "etra", providers: { codex: { scriptOpenSession: true } } });
+      const cwd = root + "/parent";
+      yield* run(
+        Story.when(Thread.create(parent)),
+        Story.when(Thread.send(parent, "First")),
+        Story.call(Provider.openSession, { threadId: parent, cwd }),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(parent),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.when(Thread.send(parent, "Second")),
+        Story.turnStarts(parent),
+        Story.when(Thread.stop(parent)),
+        Story.call(Provider.interruptTurn, { threadId: parent }),
+        Story.succeed(Provider.interruptTurn),
+        Story.advance("3 seconds"),
+        Story.runs(parent, ["completed", "interrupted"]),
+        Story.when(Thread.send(parent, "Third")),
+        // Closing the old process interrupts its unconfirmed turn once more.
+        Story.call(Provider.interruptTurn, { threadId: parent }),
+        Story.succeed(Provider.interruptTurn),
+        Story.call(Provider.openSession, { threadId: parent, cwd }),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(parent),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect.each(["full-access", "approval-required"] as const)(
   "uses normal provider authentication and caps a managed %s turn",
   (runtimeMode) =>

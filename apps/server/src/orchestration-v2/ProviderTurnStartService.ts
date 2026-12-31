@@ -1043,8 +1043,9 @@ export const layer: Layer.Layer<
       const providerThread = projection.providerThreads.find(
         (candidate) => candidate.id === run.providerThreadId,
       );
+      const normal = normalProviders(yield* HostProcess.Environment);
       const supportsWriter =
-        normalProviders(yield* HostProcess.Environment) ||
+        normal ||
         (providerThread?.driver === CODEX_DRIVER_KIND &&
           (!providerThread.nativeThreadRef ||
             providerThread.nativeThreadRef.driver === CODEX_DRIVER_KIND));
@@ -1055,11 +1056,15 @@ export const layer: Layer.Layer<
         Effect.gen(function* () {
           // Resume can restore a missing directory. Stop any previous process
           // for this conversation before the bridge can put files back there.
+          // A signed-in provider whose last turn completed stays: its background work
+          // reports to the next turn, and a replaced folder makes open start a new one.
           if (supportsWriter && (yield* EtraWorkspace.configured)) {
             const previous = new Set([
               run.providerInstanceId,
               ...projection.providerThreads.map((thread) => thread.providerInstanceId),
             ]);
+            const lastRun = projection.runs.findLast((other) => other.ordinal < run.ordinal);
+            if (normal && lastRun?.status === "completed") previous.delete(run.providerInstanceId);
             for (const instance of previous) {
               const id = isolatedSession(instance);
               if (!(yield* providerSessions.isLive(id))) continue;
@@ -1067,8 +1072,10 @@ export const layer: Layer.Layer<
                 providerSessions.releaseUnlessBusy({
                   providerSessionId: id,
                   reason: "manual_shutdown",
-                  ownProviderThreadIds: [],
-                  throughRunOrdinal: 0,
+                  // Only this conversation uses the session. A turn that never confirmed
+                  // its Stop must not keep it busy.
+                  ownProviderThreadIds: projection.providerThreads.map((thread) => thread.id),
+                  throughRunOrdinal: run.ordinal,
                   retireProcess: true,
                 }),
               );
