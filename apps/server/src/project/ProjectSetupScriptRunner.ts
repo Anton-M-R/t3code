@@ -23,6 +23,7 @@ import * as Schema from "effect/Schema";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as EtraWorkspace from "../workspace/EtraWorkspace.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
@@ -542,6 +543,19 @@ export const make = Effect.gen(function* () {
       } as const;
     }
 
+    if (yield* EtraWorkspace.configured) {
+      const writer = yield* EtraWorkspace.writer(thread, input.threadId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectSetupScriptOperationError({
+              ...errorContext,
+              operation: "readThread",
+              cause,
+            }),
+        ),
+      );
+      if (writer || thread?.projectId !== project.id) return { status: "no-script" } as const;
+    }
     // Earlier settle shells may still run foreground programs; do not type resumed settles into them.
     const terminalId =
       trigger === "settle"
@@ -597,6 +611,7 @@ export const make = Effect.gen(function* () {
           {
             threadId: input.threadId,
             terminalId,
+            [EtraWorkspace.terminalWriter]: null,
             stopOnSettle: script.stopOnSettle ?? false,
             cwd,
             worktreePath: input.worktreePath,

@@ -14,6 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as EtraWorkspace from "../workspace/EtraWorkspace.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -38,6 +39,7 @@ const isCheckpointCaptureExecutionError = Schema.is(CheckpointCaptureExecutionEr
 
 export interface CheckpointCaptureServiceV2Shape {
   readonly execute: (input: {
+    readonly willRetry?: boolean;
     readonly threadId: ThreadId;
     readonly runId: RunId;
     readonly scopeId: CheckpointScopeId;
@@ -67,6 +69,7 @@ export const layer: Layer.Layer<
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
 
     const execute = Effect.fn("orchestrationV2.checkpointCapture.execute")(function* (input: {
+      readonly willRetry?: boolean;
       readonly threadId: ThreadId;
       readonly runId: RunId;
       readonly scopeId: CheckpointScopeId;
@@ -108,6 +111,50 @@ export const layer: Layer.Layer<
         });
       }
 
+      // This outbox effect also runs after interruption. Never let a Git snapshot of
+      // the original project stand in for the writer, including on a failed capture.
+      const writer = (yield* EtraWorkspace.configured)
+        ? yield* EtraWorkspace.writer(
+            yield* projections.getThread(input.threadId),
+            input.threadId,
+            // Before the running transition no provider has started, even if Stop
+            // already queued a capture. Verify ownership without closing a turn.
+            run.startedAt === null
+              ? undefined
+              : { interrupted: run.status !== "completed" && run.status !== "waiting" },
+          ).pipe(
+            Effect.tapError((failure) =>
+              input.willRetry
+                ? Effect.void
+                : Effect.gen(function* () {
+                    const preparedId = ids.derive.runSignalTurnItem({
+                      runId: run.id,
+                      signal: "etra-prepare",
+                    });
+                    const previous = yield* projections.getThreadRecords(
+                      input.threadId,
+                      ["turnItems"],
+                      {
+                        turnItemTypes: ["system_notice"],
+                        turnItemRunIds: [run.id],
+                      },
+                    );
+                    const receipt = previous.turnItems.find((item) => item.id === preparedId);
+                    const message = [
+                      "ETRA could not save this turn. Keep the writer folder. Fix the problem and resume this conversation.",
+                      receipt?.type === "system_notice"
+                        ? receipt.message
+                        : "No starting receipt was recorded.",
+                      failure.message,
+                    ].join("\n");
+                    yield* eventSink.write({
+                      events: [yield* EtraWorkspace.notice(ids, run, "capture", message)],
+                    });
+                  }),
+            ),
+          )
+        : undefined;
+      const skipGit = sideChat || writer !== undefined;
       const capturedAt = yield* DateTime.now;
       const baselineOrdinalWithinScope = Math.max(0, run.ordinal - 1);
       const isPreserved = (ordinalWithinScope: number) =>
@@ -120,12 +167,12 @@ export const layer: Layer.Layer<
           ordinalWithinScope,
           nodeId: rootNode.id,
           capturedAt: run.requestedAt,
-          forceMissing: sideChat,
+          forceMissing: skipGit,
         });
       // The tracked Git folders the thread reaches now. One added since the turn began has no
       // baseline, so its first checkpoint lists no files; one removed is simply not captured.
       const repositoryScopes =
-        sideChat || context.thread === undefined
+        skipGit || context.thread === undefined
           ? []
           : yield* checkpoints.repositoryScopes({ rootScope: scope, ...context.thread });
       const nested =
@@ -152,7 +199,7 @@ export const layer: Layer.Layer<
           ordinalWithinScope: run.ordinal,
           appRunOrdinal: run.ordinal,
           capturedAt,
-          forceMissing: sideChat,
+          forceMissing: skipGit,
           capturesBeforeLock,
           ...excluded(scope),
         });
@@ -349,6 +396,17 @@ export const layer: Layer.Layer<
                   completedAt: capturedAt,
                 }),
               },
+              ...(writer && run.startedAt !== null
+                ? [
+                    yield* EtraWorkspace.notice(
+                      ids,
+                      run,
+                      "capture",
+                      EtraWorkspace.captureMessage(writer),
+                      writer.notice || writer.interrupted ? "warning" : "info",
+                    ),
+                  ]
+                : []),
               ...(stopRequest?.type !== "run_interrupt_request"
                 ? []
                 : [

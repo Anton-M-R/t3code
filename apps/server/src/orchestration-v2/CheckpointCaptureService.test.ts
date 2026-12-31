@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -196,6 +197,74 @@ const seedCaptureContext = (input: {
   });
 
 it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
+  it.effect("warns the conversation when ETRA cannot save a completed turn", () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:save-failed");
+      const runId = RunId.make("run:save-failed");
+      const scopeId = CheckpointScopeId.make("scope:save-failed");
+      const rootNodeId = NodeId.make("node:save-failed");
+      const providerThreadId = ProviderThreadId.make("provider-thread:save-failed");
+      yield* seedCaptureContext({
+        key: "save-failed",
+        threadId,
+        rootNodeId,
+        scopeId,
+        providerThreadId,
+        now,
+        run: makeRun(threadId, runId, now, {
+          providerThreadId,
+          rootNodeId,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+        }),
+      });
+      const service = yield* CheckpointCaptureService.CheckpointCaptureServiceV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const ids = yield* IdAllocator.IdAllocatorV2;
+      yield* projections.apply(
+        turnItemUpdatedEvent("event:save-failed:prepare", {
+          id: ids.derive.runSignalTurnItem({ runId, signal: "etra-prepare" }),
+          threadId,
+          runId,
+          nodeId: rootNodeId,
+          providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: "ETRA",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "system_notice",
+          message: "ETRA opened receipt-42.",
+        }),
+      );
+      yield* Effect.flip(service.execute({ threadId, runId, scopeId, willRetry: true }));
+      assert.lengthOf((yield* projections.getThreadProjection(threadId)).turnItems, 1);
+      yield* Effect.flip(service.execute({ threadId, runId, scopeId }));
+      const projection = yield* projections.getThreadProjection(threadId);
+      assert.isNull(projection.runs[0]?.checkpointId);
+      assert.match(
+        projection.turnItems.findLast((item) => item.type === "system_notice")?.message ?? "",
+        /ETRA could not save.*resume this conversation.*receipt-42/is,
+      );
+    }).pipe(
+      Effect.provide(
+        CheckpointCaptureService.layer.pipe(Layer.provide(decoratedCheckpointServiceLayer({}))),
+      ),
+      Effect.provideService(HostProcess.Environment, {
+        T3_ETRA_PROJECT_IDS: JSON.stringify([projectId]),
+        T3_ETRA_ISOLATE: "/usr/bin/false",
+        T3_ETRA_BRIDGE: "/usr/bin/false",
+        T3_ETRA_REGISTRY: "/no-registry",
+      }),
+    ),
+  );
+
   it.effect.each([{ ordinal: 1 }, { ordinal: 128 }])(
     "captures without decoding history or losing newer delegated completion, ordinal=$ordinal",
     ({ ordinal }) =>

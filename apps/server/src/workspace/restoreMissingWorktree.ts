@@ -1,7 +1,7 @@
 import { ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
-import type { TerminalCwdNotFoundError } from "@t3tools/contracts/terminal";
+import { TerminalCwdStatError, type TerminalCwdNotFoundError } from "@t3tools/contracts/terminal";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
@@ -23,6 +23,7 @@ import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
 import * as TaskFolders from "./TaskFolders.ts";
+import * as EtraWorkspace from "./EtraWorkspace.ts";
 import { TerminalCwdRecovery } from "../terminal/Manager.ts";
 
 export class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateError>()(
@@ -458,6 +459,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
 });
 
 type RestoreError =
+  | EtraWorkspace.EtraWorkspaceError
   | WorktreeRecreateError
   | WorktreeRecreateNoBaseError
   | TaskFolders.TaskFolderCheckoutBlockedError;
@@ -535,6 +537,8 @@ export const layerThreadWorktreeRestore = Layer.effect(
     const restore = yield* makeRestoreMissingWorktree(markSetupPending);
     const restoreLeased = Effect.fn("ThreadWorktreeRestore.restoreLeased")(
       function* (thread: WorktreeThread) {
+        if (thread.worktreePath === null || (yield* EtraWorkspace.writer(thread, thread.id)))
+          return;
         const result = yield* restore(thread);
         if (result !== undefined) yield* markSetupPending(result.worktreePath);
       },
@@ -615,10 +619,26 @@ export const makePrepareTerminalLaunch = Effect.fn(
       readonly cwd?: string | undefined;
       readonly worktreePath?: string | null | undefined;
     },
-  >(input: Input) {
+  >(requested: Input) {
+    const input = { ...requested, [EtraWorkspace.terminalWriter]: null };
     const thread = yield* getThreadShell(ThreadId.make(input.threadId)).pipe(
       Effect.orElseSucceed(() => null),
     );
+    const writer = yield* EtraWorkspace.writer(thread, input.threadId).pipe(
+      Effect.mapError((cause) => new TerminalCwdStatError({ cwd: "ETRA writer folder", cause })),
+    );
+    if (writer) {
+      return {
+        input: {
+          ...input,
+          cwd: writer.cwd,
+          worktreePath: writer.cwd,
+          [EtraWorkspace.terminalWriter]: writer.identity,
+          [EtraWorkspace.terminalNotice]: writer.notice,
+        },
+        recover: TerminalCwdRecovery.defaultValue(),
+      };
+    }
     const worktreePath = thread?.worktreePath ?? null;
     if (
       thread === null ||

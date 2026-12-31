@@ -445,6 +445,34 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.skipIf(!symlinksSupported)("keeps ETRA previews inside the assigned writer", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-writer-" }),
+      );
+      const root = path.join(directory, "writer");
+      yield* fs.makeDirectory(root);
+      yield* fs.writeFileString(path.join(directory, "other.png"), "private");
+      yield* fs.writeFileString(path.join(root, "preview.png"), "preview");
+      yield* fs.symlink(path.join(directory, "other.png"), path.join(root, "linked.png"));
+      for (const tag of ["media-file", "workspace-file"] as const) {
+        const issue = (name: string) =>
+          issueAssetUrl({
+            resource: { _tag: tag, threadId: ThreadId.make("thread-1"), path: name },
+            workspaceRoot: root,
+            restrictToWorkspace: true,
+          });
+        const preview = yield* issue("preview.png");
+        expect(preview.relativeUrl).toContain("preview.png");
+        for (const escape of ["../other.png", "linked.png"]) {
+          expect(yield* Effect.isFailure(issue(escape)), escape).toBe(true);
+        }
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("previews draft audio and video from relative workspace paths", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

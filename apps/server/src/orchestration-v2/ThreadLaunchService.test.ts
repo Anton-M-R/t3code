@@ -1,3 +1,4 @@
+import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -1135,4 +1136,47 @@ it.live(
         }).pipe(Effect.provide(layerTaskFolders));
       }),
     ),
+);
+
+it.live("stops an ETRA launch before Git and project setup change files", () =>
+  withGitRepo("launch-etratest-", ({ repo, tmp, git }) => {
+    const fixture = makeLaunchFixture({ workspaceRoot: repo });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const bridge = tmp + "/bridge";
+      yield* fs.writeFileString(
+        bridge,
+        `#!/bin/sh
+cat > "$T3_ETRA_REGISTRY"
+echo '{"managed":true,"cwd":"${tmp}","checkpoint":"saved"}'
+`,
+      );
+      yield* fs.chmod(bridge, 0o700);
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      vi.stubEnv("T3_ETRA_ISOLATE", "/usr/bin/false");
+      vi.stubEnv("T3_ETRA_BRIDGE", bridge);
+      vi.stubEnv("T3_ETRA_PROJECT_IDS", JSON.stringify([projectId]));
+      vi.stubEnv("T3_ETRA_REGISTRY", tmp + "/registry");
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "launch:etra",
+          thread: "thread:etra",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "feature/etra" },
+        }),
+      );
+      assert.equal((yield* preparationSettled(launched.threadId)).runs[0]?.status, "failed");
+      assert.include(yield* fs.readFileString(tmp + "/registry"), '"terminal":true');
+      assert.equal(fixture.setupCalls.length, 0);
+      assert.equal(
+        (yield* git.execute({
+          operation: "launch-test",
+          cwd: repo,
+          args: ["branch", "--list", "feature/etra"],
+        })).stdout,
+        "",
+      );
+    }).pipe(Effect.provide(fixture.layer), Effect.scoped);
+  }),
 );

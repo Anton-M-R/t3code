@@ -71,6 +71,13 @@ export const ProviderAdapterRuntimeWorkspace = Schema.Struct({
 export type ProviderAdapterRuntimeWorkspace = typeof ProviderAdapterRuntimeWorkspace.Type;
 
 export const ProviderAdapterRuntimePolicy = Schema.Struct({
+  /** Only the server assigns a managed writer and its process launcher. */
+  etraWriter: Schema.optional(
+    Schema.Struct({
+      identity: Schema.NonEmptyString,
+      launcher: Schema.NonEmptyString,
+    }),
+  ),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   cwd: Schema.NullOr(Schema.String),

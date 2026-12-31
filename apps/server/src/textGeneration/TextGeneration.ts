@@ -11,6 +11,8 @@ import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settin
 import * as DateTime from "effect/DateTime";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { disabledHostGeneration } from "../provider/EtraLocalModel.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 
@@ -69,6 +71,8 @@ const resolveInstance = (
 
 /** @public */
 export const make = Effect.gen(function* () {
+  if ((yield* HostProcess.Environment).T3_ETRA_MANAGED_ONLY !== undefined)
+    return disabledHostGeneration;
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const sourceControl = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;

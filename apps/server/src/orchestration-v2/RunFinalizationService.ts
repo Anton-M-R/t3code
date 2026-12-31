@@ -58,6 +58,7 @@ export class RunFinalizationService extends Context.Service<
   RunFinalizationService,
   {
     readonly finalize: (input: {
+      readonly willRetry?: boolean;
       readonly threadId: ThreadId;
       readonly runId: RunId;
       readonly scopeId: CheckpointScopeId;

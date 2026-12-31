@@ -301,6 +301,7 @@ import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
+import * as EtraWorkspace from "./workspace/EtraWorkspace.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
@@ -4769,7 +4770,19 @@ const layerWsRpc = (
                   }),
               ),
             ),
-          [WS_METHODS.shellOpenInEditor]: (input) => externalLauncher.launchEditor(input),
+          [WS_METHODS.shellOpenInEditor]: Effect.fn("ws.shellOpenInEditor")(function* (input) {
+            if (
+              yield* EtraWorkspace.blockedPath(
+                projectStore,
+                input.cwd,
+                input.projectRoot ?? input.cwd,
+              )
+            )
+              return yield* new ExternalLauncher.ExternalLauncherUnsupportedEditorError({
+                editor: input.editor,
+              });
+            return yield* externalLauncher.launchEditor(input);
+          }),
           [WS_METHODS.filesystemGetMetadata]: (input) => workspaceFileSystem.getMetadata(input),
           [WS_METHODS.filesystemBrowse]: (input) =>
             workspaceEntries.browse(input).pipe(
@@ -4807,6 +4820,17 @@ const layerWsRpc = (
             /* Request instrumentation already owns the span; keep this helper in that context. */
             Effect.fnUntraced(function* (input) {
               const path = yield* Path.Path;
+              const resource = input.resource;
+              if (
+                ((resource._tag === "media-file" && path.isAbsolute(resource.path)) ||
+                  resource._tag === "draft-workspace-file") &&
+                (yield* EtraWorkspace.blockedPath(
+                  projectStore,
+                  resource.path,
+                  resource._tag === "draft-workspace-file" ? resource.cwd : resource.path,
+                ))
+              )
+                return yield* new AssetWorkspaceContextNotFoundError({ resource });
               if (
                 input.resource._tag === "attachment" ||
                 input.resource._tag === "native-app-icon" ||
@@ -4880,9 +4904,20 @@ const layerWsRpc = (
                   resource: input.resource,
                 });
               }
+              const writer = yield* EtraWorkspace.writer(
+                thread.thread,
+                input.resource.threadId,
+              ).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new AssetWorkspaceContextResolutionError({ resource: input.resource, cause }),
+                ),
+              );
               return yield* issueAssetUrl({
                 resource: input.resource,
-                workspaceRoot: thread.thread.worktreePath ?? project.value.workspaceRoot,
+                restrictToWorkspace: writer !== undefined,
+                workspaceRoot:
+                  writer?.cwd ?? thread.thread.worktreePath ?? project.value.workspaceRoot,
               });
             }),
           [WS_METHODS.assetsPersistChatAttachments]: (input) =>

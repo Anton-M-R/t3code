@@ -415,6 +415,7 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
     readonly expectedCanonicalPath?: string;
     readonly workspaceRoot: string | undefined;
     readonly resource: AssetResource;
+    readonly restrictToWorkspace?: boolean;
     readonly expiresAt: number;
   }) {
     const path = yield* Path.Path;
@@ -424,7 +425,7 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
     // the resolved path this check approved.
     const requestedPath = path.resolve(input.requestedPath);
     if (
-      isNetworkPath(input.requestedPath) &&
+      (input.restrictToWorkspace || isNetworkPath(input.requestedPath)) &&
       (input.workspaceRoot === undefined ||
         !isWithinRoot(path, requestedPath, path.resolve(input.workspaceRoot)))
     ) {
@@ -442,6 +443,8 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
     // replacement symlink to a different file during this second resolution.
     if (
       !canonicalFile ||
+      (input.restrictToWorkspace &&
+        (!input.workspaceRoot || !isWithinRoot(path, canonicalFile, input.workspaceRoot))) ||
       (input.expectedCanonicalPath !== undefined && canonicalFile !== input.expectedCanonicalPath)
     ) {
       return yield* new AssetWorkspaceAssetNotFoundError({
@@ -503,6 +506,7 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
     readonly workspaceRoot: string;
     readonly requestedPath: string;
     readonly resource: AssetResource;
+    readonly restrictToWorkspace?: boolean;
     readonly expiresAt: number;
   }) {
     const path = yield* Path.Path;
@@ -624,6 +628,7 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
 
 export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (input: {
   readonly resource: AssetResource;
+  readonly restrictToWorkspace?: boolean;
   readonly workspaceRoot?: string;
   readonly projectFaviconPath?: string;
   /** Where a cloned project's checkout stands, while the clone tracker still knows it. */
@@ -663,6 +668,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
         requestedPath,
         workspaceRoot: input.workspaceRoot,
         resource: input.resource,
+        restrictToWorkspace: input.restrictToWorkspace === true,
         expiresAt,
       });
       claims = finalized.claims;
@@ -690,6 +696,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
         workspaceRoot,
         requestedPath: input.resource.path,
         resource: input.resource,
+        restrictToWorkspace: input.restrictToWorkspace === true,
         expiresAt,
       });
       claims = finalized.claims;

@@ -20,6 +20,7 @@ import {
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
+import * as EtraConfiguration from "../workspace/EtraConfiguration.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
 export const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
@@ -206,7 +207,9 @@ const makeLayerFromPath = <E, R>(
     );
   }, Layer.unwrap);
 
-export const layerFromPath = makeLayerFromPath(() => layerSetup);
+export const layerFromPath = makeLayerFromPath((dbPath) =>
+  Layer.effectDiscard(EtraConfiguration.checkDatabase(dbPath)).pipe(Layer.provide(layerSetup)),
+);
 
 export const layerMemory = Layer.provideMerge(
   layerSetup,

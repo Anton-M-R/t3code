@@ -1273,6 +1273,63 @@ it.effect("ProviderSessionManagerV2 closes every live session for a provider ins
   }),
 );
 
+it.effect("does not replace a timed-out ETRA process while its scope is closing", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const scopeCloseReached = yield* Deferred.make<void>();
+    const scopeCloseGate = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadId = ThreadId.make("thread:writer");
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+        ],
+      });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const open = manager.open({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy: {
+          ...runtimePolicy,
+          etraWriter: { identity: "1:2", launcher: "/bin/false" },
+        },
+      });
+      yield* open;
+      const release = yield* manager.close(providerSessionId).pipe(Effect.forkChild);
+      yield* Deferred.await(scopeCloseReached);
+      yield* TestClock.adjust("31 seconds");
+      yield* Fiber.join(release);
+      const refused = yield* Effect.result(open);
+      assert.equal(refused._tag, "Failure");
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+      yield* Deferred.succeed(scopeCloseGate, undefined);
+      yield* TestClock.adjust("1 second");
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+      yield* open;
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+    }).pipe(
+      Effect.ensuring(Deferred.succeed(scopeCloseGate, undefined)),
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          hangSessionScopeClose: true,
+          scopeCloseReached,
+          scopeCloseGate,
+        }),
+      ),
+    );
+  }),
+);
+
 it.effect("an update waits for a busy shared runtime to close before replacing its tools", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

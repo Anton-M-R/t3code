@@ -42,9 +42,18 @@ import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { makeProviderInstanceRegistry } from "./ProviderInstanceRegistry.ts";
+import {
+  makeProviderInstanceRegistry,
+  ProviderInstanceRegistry,
+} from "./ProviderInstanceRegistry.ts";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { ProviderDriverError } from "./Errors.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistryHydration from "./ProviderInstanceRegistryHydration.ts";
+import * as ProviderRegistry from "./ProviderRegistry.ts";
+import * as AntigravityInstallation from "./AntigravityInstallation.ts";
+import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
+import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCodeServerLedger";
 import * as ProviderOrchestrationAdapterInfrastructure from "./ProviderOrchestrationAdapterInfrastructure.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
@@ -214,6 +223,96 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     Layer.provide(SqlitePersistence.layerMemory),
     Layer.provideMerge(PortScanner.layerTest),
     Layer.provideMerge(layerBase),
+  );
+
+  const layerHydrated = (probes: string[] = []) =>
+    ProviderRegistry.layer.pipe(
+      Layer.provideMerge(ProviderInstanceRegistryHydration.layer),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          SqlitePersistence.layerMemory,
+          PortScanner.layerTest,
+          AntigravityInstallation.AntigravityInstallation.layer,
+          OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+        ),
+      ),
+      Layer.provide(ModelManifest.layer),
+      Layer.provide(
+        ServerSettings.layerTest({
+          enableProviderUpdateChecks: true,
+          providerInstances: {
+            [ProviderInstanceId.make("codex")]: {
+              driver: CodexDriver.driverKind,
+              config: { setupMode: "managed", customModels: ["other"] },
+            },
+            [ProviderInstanceId.make("other")]: { driver: ClaudeDriver.driverKind },
+          },
+        }),
+      ),
+      Layer.updateService(ChildProcessSpawner.ChildProcessSpawner, () =>
+        ChildProcessSpawner.make(() => {
+          probes.push("process");
+          return Effect.die("unexpected host probe");
+        }),
+      ),
+      Layer.updateService(HttpClient.HttpClient, () =>
+        HttpClient.make(() => {
+          probes.push("http");
+          return Effect.die("unexpected network probe");
+        }),
+      ),
+      Layer.provideMerge(layerBaseDeps),
+    );
+
+  it.effect("ETRA discovers only the configured local model without a login or host probes", () => {
+    const probes: string[] = [];
+    return Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("codex");
+      const registry = yield* ProviderRegistry.ProviderRegistry;
+      const providers = yield* registry.refreshInstance(instanceId);
+      expect(providers).toMatchObject([
+        {
+          instanceId,
+          status: "ready",
+          installed: true,
+          enabled: true,
+          auth: { status: "unknown", endpoint: "http://127.0.0.1:8081" },
+          setup: { canInstall: false, canAuthenticate: false },
+          supportsTextGeneration: false,
+          models: [{ slug: "Fixture-4B-Q4_K_M", name: "Fixture-4B-Q4_K_M", isDefault: true }],
+        },
+      ]);
+      const instance = yield* (yield* ProviderInstanceRegistry).getInstance(instanceId);
+      expect(instance).toBeDefined();
+      expect(instance?.auth).toBeUndefined();
+      yield* registry.refreshModelCatalog;
+      expect(probes).toEqual([]);
+    }).pipe(
+      Effect.provide(layerHydrated(probes)),
+      Effect.provideService(HostProcess.Environment, {
+        SHELL: "/bin/sh",
+        T3_ETRA_MANAGED_ONLY: "1",
+        T3_ETRA_MODEL: "Fixture-4B-Q4_K_M",
+        T3_ETRA_RESPONSES_PORT: "8081",
+      }),
+    );
+  });
+
+  it.effect.each([
+    { T3_ETRA_MODEL: "local" },
+    { T3_ETRA_RESPONSES_PORT: "8081" },
+    { T3_ETRA_MODEL: "local", T3_ETRA_RESPONSES_PORT: "65536" },
+  ])("ETRA refuses to register a fallback for incomplete launch settings %o", (env) =>
+    Effect.gen(function* () {
+      const registry = yield* ProviderRegistry.ProviderRegistry;
+      expect(yield* registry.getProviders).toMatchObject([
+        { availability: "unavailable", models: [] },
+      ]);
+      expect(yield* (yield* ProviderInstanceRegistry).listInstances).toEqual([]);
+    }).pipe(
+      Effect.provide(layerHydrated()),
+      Effect.provideService(HostProcess.Environment, { T3_ETRA_MANAGED_ONLY: "1", ...env }),
+    ),
   );
 
   it.effect.each(["replacement", "removal", "creation failure"] as const)(

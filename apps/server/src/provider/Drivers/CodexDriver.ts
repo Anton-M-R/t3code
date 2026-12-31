@@ -2,6 +2,7 @@ import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/sna
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { CodexSettings } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type * as Signature from "effect/crypto/Signature";
@@ -53,6 +54,8 @@ import {
   watchDirectoryReplacements,
 } from "../../watchDirectoryReplacements.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
+import { disabledHostGeneration, etraLocalModel } from "../EtraLocalModel.ts";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { applyCodexModelCatalog } from "../codexModelCatalog.ts";
 import type { ProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -214,6 +217,16 @@ export const CodexDriver: ProviderDriver<
     enabled,
     config,
   }) {
+    const hostEnvironment = yield* HostProcess.Environment;
+    const local =
+      hostEnvironment.T3_ETRA_MANAGED_ONLY === "1" ? etraLocalModel(hostEnvironment) : undefined;
+    if (hostEnvironment.T3_ETRA_MANAGED_ONLY !== undefined && !local) {
+      return yield* new ProviderDriverError({
+        driver: DRIVER_KIND,
+        instanceId,
+        detail: "Invalid ETRA model or Responses port. Restore the ETRA launch settings.",
+      });
+    }
     if (config.setupMode === "managed")
       return yield* makeManagedCodexProvider({
         instanceId,
@@ -235,7 +248,7 @@ export const CodexDriver: ProviderDriver<
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER_KIND);
     const instanceEnv = yield* withVendorCliInstallPath(
-      yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
+      yield* mergeProviderInstanceEnvironment(environment, hostEnvironment),
     );
     const environmentHome = instanceEnv.CODEX_HOME;
     const homeConfig =
@@ -299,37 +312,82 @@ export const CodexDriver: ProviderDriver<
       );
 
     const skillNamesByCwd = new Map<string, ReadonlySet<string>>();
-    const orchestrationAdapter = yield* makeLazyProviderAdapter({
-      instanceId,
-      driver: DRIVER_KIND,
-      checksVersionAtHandshake: true,
-      requiresInstallationWhileRunning: true,
-      viewedIdlePolicy: () => codexViewedIdlePolicy(Deferred.await(login.changed)),
-      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
-      planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
-      hasNeedsOwnTurn: true,
-      loadModule: () => import("../../orchestration-v2/Adapters/CodexAdapter.ts"),
-      create: ({ createCodexAdapter }) =>
-        createCodexAdapter(
-          {
-            instanceId,
-            displayName,
-            accentColor,
-            environment,
-            enabled,
-            config: homeConfig,
-          },
-          {
-            onUsageLimits: (update) => snapshot.applyUsageLimits(update),
-            usageLogin: () => login,
-            models: Effect.suspend(() => snapshot.getSnapshot).pipe(
-              Effect.map((value) => value.models),
-            ),
-            compatibility: installation.compatibility,
-            skillNamesByCwd,
-          },
-        ),
-    });
+    const makeAdapter = (snapshot: ManagedServerProvider) =>
+      makeLazyProviderAdapter({
+        instanceId,
+        driver: DRIVER_KIND,
+        checksVersionAtHandshake: true,
+        requiresInstallationWhileRunning: true,
+        viewedIdlePolicy: () => codexViewedIdlePolicy(Deferred.await(login.changed)),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+        planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+        hasNeedsOwnTurn: true,
+        loadModule: () => import("../../orchestration-v2/Adapters/CodexAdapter.ts"),
+        create: ({ createCodexAdapter }) =>
+          createCodexAdapter(
+            {
+              instanceId,
+              displayName,
+              accentColor,
+              environment,
+              enabled,
+              config: homeConfig,
+            },
+            {
+              onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+              usageLogin: () => login,
+              models: snapshot.getSnapshot.pipe(Effect.map((value) => value.models)),
+              compatibility: installation.compatibility,
+              skillNamesByCwd,
+            },
+          ),
+      });
+
+    // The host CLI has no account. Only the isolated session uses this local endpoint.
+    if (local) {
+      const current = Effect.succeed(
+        stampInstance({
+          displayName: "Codex",
+          enabled,
+          installed: true,
+          status: "ready",
+          checkedAt: DateTime.formatIso(yield* DateTime.now),
+          version: null,
+          auth: { status: "unknown", endpoint: `http://127.0.0.1:${local.port}` },
+          setup: { canInstall: false, canAuthenticate: false },
+          supportsTextGeneration: false,
+          models: [
+            {
+              slug: local.model,
+              name: local.model,
+              isDefault: true,
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+          skills: [],
+          slashCommands: [],
+        }),
+      );
+      const snapshot: ManagedServerProvider = {
+        getSnapshot: current,
+        refresh: current,
+        streamChanges: Stream.empty,
+        applyUsageLimits: () => Effect.void,
+        resolveMaintenance: () =>
+          Effect.succeed({ provider: DRIVER_KIND, packageName: null, update: null }),
+      };
+      return {
+        instanceId,
+        driverKind: DRIVER_KIND,
+        continuationIdentity,
+        displayName,
+        enabled,
+        snapshot,
+        orchestrationAdapter: yield* makeAdapter(snapshot),
+        textGeneration: disabledHostGeneration,
+      };
+    }
 
     // Kick the TTL-gated manifest refresh in the background and classify with the in-memory
     // manifest, so a slow or hung fetch never delays the provider check.
@@ -579,7 +637,7 @@ export const CodexDriver: ProviderDriver<
       invalidateCaches: codexHelper.invalidateAll,
       // On Windows the idle helper locks the executable the updater must replace.
       beforeUpdate: codexHelper.invalidateAll,
-      orchestrationAdapter,
+      orchestrationAdapter: yield* makeAdapter(snapshot),
       textGeneration,
       investigatesCheckout: true,
     } satisfies ProviderInstance;

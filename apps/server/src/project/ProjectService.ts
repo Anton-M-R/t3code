@@ -644,8 +644,18 @@ export const make = Effect.gen(function* () {
             );
         })();
 
+  const checkBinding = Effect.fn("ProjectService.checkBinding")(function* (projectId: ProjectId) {
+    if ((yield* HostProcess.Environment).T3_ETRA_MANAGED_ONLY !== undefined) {
+      return yield* new ProjectInvalidError({
+        projectId,
+        detail: "ETRA binds this server to one project. Use the owner setup to change its folders.",
+      });
+    }
+  });
+
   const create: ProjectService["Service"]["create"] = Effect.fn("ProjectService.create")(
     function* (input) {
+      yield* checkBinding(input.projectId);
       yield* rejectWslSharePath(input.projectId, input.workspaceRoot);
       const workspaceRoot = yield* normalizeWorkspaceRoot({
         projectId: input.projectId,
@@ -735,6 +745,13 @@ export const make = Effect.gen(function* () {
         return yield* new ProjectNotFoundError({ projectId: input.projectId });
       }
       const previousRoot = existing.value.workspaceRoot;
+      if (
+        (input.workspaceRoot !== undefined && input.workspaceRoot !== previousRoot) ||
+        input.trackedFolders?.length ||
+        input.trackFolders?.length ||
+        input.untrackFolders?.length
+      )
+        yield* checkBinding(input.projectId);
       if (input.workspaceRoot !== undefined && input.workspaceRoot !== previousRoot) {
         yield* rejectWslSharePath(input.projectId, input.workspaceRoot);
       }
@@ -1010,6 +1027,7 @@ export const make = Effect.gen(function* () {
   const deleteProject: ProjectService["Service"]["delete"] = Effect.fn("ProjectService.delete")(
     function* (input) {
       const { projectId } = input;
+      yield* checkBinding(projectId);
       // Read deleted rows so retries replay receipts and other command ids fail as not found.
       const existing = yield* readRow(projectId, { includeDeleted: true });
       if (Option.isNone(existing)) {

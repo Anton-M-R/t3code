@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- an aborted executable probe must not wait for the child to exit a stalled mount.
 import * as NodeChildProcess from "node:child_process";
 
+import * as EtraWorkspace from "../workspace/EtraWorkspace.ts";
 import { withTerminalLease } from "../workspace/workspaceLease.ts";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ResourceMonitorProcessTableEntry } from "@t3tools/contracts/resourceTelemetry";
@@ -204,7 +205,7 @@ export class TerminalManager extends Context.Service<
   {
     /** `closeOnInterrupt` closes what a cancelled open started before another open can reuse it. */
     readonly open: (
-      input: TerminalOpenInput,
+      input: TerminalOpenInput & { readonly [EtraWorkspace.terminalWriter]?: string | null },
       options?: { readonly closeOnInterrupt?: boolean },
     ) => Effect.Effect<TerminalSessionSnapshot, TerminalError>;
 
@@ -345,6 +346,7 @@ interface TerminalOutputDeltaEntry {
 }
 
 interface TerminalSessionState {
+  writerIdentity: string | null;
   threadId: string;
   terminalId: string;
   cwd: string;
@@ -3567,12 +3569,39 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       );
     }
 
+    const launcher = (yield* HostProcess.Environment).T3_ETRA_ISOLATE;
+    if (session.writerIdentity && (!launcher || !path.isAbsolute(launcher))) {
+      return yield* new PtyAdapter.PtySpawnError({
+        adapter: "terminal-manager",
+        shell: candidate.shell,
+      });
+    }
+    // Never let terminal overrides change the launcher, its interpreter, or the
+    // environment in which it loads. It builds a separate home and login path.
+    const environment = session.writerIdentity
+      ? {
+          PATH: "/usr/bin:/bin",
+          TERM: spawnEnv.TERM,
+          COLORTERM: spawnEnv.COLORTERM,
+          LANG: spawnEnv.LANG,
+          PS1: baseEnv.PS1,
+        }
+      : spawnEnv;
     const launch = yield* agentScope
       .wrap({
-        command: lookup.success,
-        args: candidate.args ?? [],
+        command: session.writerIdentity ? launcher! : lookup.success,
+        args: session.writerIdentity
+          ? [
+              "terminal",
+              session.cwd,
+              session.writerIdentity,
+              "--",
+              lookup.success,
+              ...(candidate.args ?? []),
+            ]
+          : (candidate.args ?? []),
         name: "terminal",
-        env: spawnEnv,
+        env: environment,
         survivesRestart: true,
       })
       .pipe(withShellPreparationTimeout);
@@ -3584,7 +3613,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         cwd: session.cwd,
         cols: session.cols,
         rows: session.rows,
-        env: spawnEnv,
+        env: environment,
       }),
     );
 
@@ -4071,10 +4100,38 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }).pipe(Effect.ignoreCause({ log: true })),
   );
 
+  const verifyWriter = Effect.fn("terminal.verifyWriter")(function* (
+    input: TerminalOpenInput | TerminalAttachInput,
+  ) {
+    const key: typeof EtraWorkspace.terminalWriter = EtraWorkspace.terminalWriter;
+    if (!(key in input) && !(yield* EtraWorkspace.configured)) return null;
+    const identity = key in input ? input[key] : undefined;
+    if (identity === null) return null;
+    if (
+      typeof identity !== "string" ||
+      !input.cwd ||
+      platform !== "darwin" ||
+      !(yield* fileSystem
+        .exists("/usr/bin/sandbox-exec")
+        .pipe(Effect.orElseSucceed(() => false))) ||
+      (yield* fileSystem.lstat(input.cwd).pipe(
+        Effect.map(EtraWorkspace.directoryIdentity),
+        Effect.orElseSucceed(() => null),
+      )) !== identity
+    ) {
+      return yield* new TerminalCwdStatError({
+        cwd: "ETRA writer folder",
+        cause: new EtraWorkspace.EtraWorkspaceError({}),
+      });
+    }
+    return identity;
+  });
+
   const openWithWorkspaceLease = Effect.fn("terminal.openLocked")(function* (
     requestedInput: TerminalOpenInput & LaunchEnvironmentUnset,
   ) {
     const terminalId = requestedInput.terminalId;
+    const writerIdentity = yield* verifyWriter(requestedInput);
     yield* assertValidCwd(requestedInput.cwd);
 
     const sessionKey = toSessionKey(requestedInput.threadId, terminalId);
@@ -4108,6 +4165,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       const cols = input.cols ?? DEFAULT_OPEN_COLS;
       const rows = input.rows ?? DEFAULT_OPEN_ROWS;
       const session: TerminalSessionState = {
+        writerIdentity,
         threadId: input.threadId,
         terminalId,
         cwd: input.cwd,
@@ -4185,12 +4243,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const nextWorktreePath =
       input.worktreePath !== undefined ? (input.worktreePath ?? null) : liveSession.worktreePath;
     const launchContextChanged =
+      liveSession.writerIdentity !== writerIdentity ||
       liveSession.cwd !== input.cwd ||
       runtimeEnvChanged ||
       liveSession.worktreePath !== nextWorktreePath;
 
     if (launchContextChanged) {
       yield* stopProcess(liveSession);
+      liveSession.writerIdentity = writerIdentity;
       liveSession.cwd = input.cwd;
       liveSession.worktreePath = nextWorktreePath;
       liveSession.runtimeEnv = nextRuntimeEnv;
@@ -4236,6 +4296,16 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     return liveSession;
   });
 
+  // Show exclusions in the opening snapshot only. Never send file names to
+  // stdin or let control characters from a file name reach the emulator.
+  const showRecoveryNotice = (input: object, result: TerminalSessionSnapshot) => {
+    const key: typeof EtraWorkspace.terminalNotice = EtraWorkspace.terminalNotice;
+    const notice = key in input ? input[key] : undefined;
+    if (!notice || typeof notice !== "string") return result;
+    const lines = notice.split("\n").map((line) => line.replace(/\p{Cc}/gu, "?"));
+    return { ...result, history: lines.join("\r\n") + "\r\n" + result.history };
+  };
+
   const openLocked = (
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     supportsSnapshotSequenceState?: boolean,
@@ -4244,7 +4314,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       path.resolve(input.worktreePath ?? input.cwd),
       openWithWorkspaceLease(input).pipe(
         Effect.scoped,
-        Effect.map((session) => snapshot(session, supportsSnapshotSequenceState)),
+        Effect.map((session) =>
+          showRecoveryNotice(input, snapshot(session, supportsSnapshotSequenceState)),
+        ),
       ),
     );
 
@@ -4296,6 +4368,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }
 
     const session = existing.value;
+    if (
+      session.writerIdentity !== (yield* verifyWriter(input)) ||
+      (session.writerIdentity && session.cwd !== input.cwd)
+    ) {
+      yield* stopProcess(session);
+      if (input.resume || !input.cwd || !input.restartIfNotRunning)
+        return yield* new TerminalProcessChangedError();
+    }
     const targetCols = input.cols ?? session.cols;
     const targetRows = input.rows ?? session.rows;
 
@@ -4322,7 +4402,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     if (!input.resume && input.stopOnSettle !== undefined) {
       session.stopOnSettle = input.stopOnSettle;
     }
-    return snapshotForAttach(session, input);
+    const result = snapshotForAttach(session, input);
+    return input.resume ? result : showRecoveryNotice(input, result);
   });
 
   const listMetadata = readManagerState.pipe(
@@ -4734,6 +4815,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }
     const session = found.value;
     const process = session.process;
+    if (session.writerIdentity !== null) {
+      const current = yield* fileSystem.lstat(session.cwd).pipe(
+        Effect.map(EtraWorkspace.directoryIdentity),
+        Effect.orElseSucceed(() => null),
+      );
+      if (session.writerIdentity !== current || session.process !== process)
+        return yield* new TerminalProcessChangedError();
+    }
     if (
       input.expectedPid !== undefined &&
       (process?.pid !== input.expectedPid || session.status !== "running")

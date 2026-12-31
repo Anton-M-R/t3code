@@ -647,6 +647,7 @@ export const layerExecutor: Layer.Layer<
           case "checkpoint.capture":
             return runFinalization
               .finalize({
+                willRetry,
                 threadId: effect.threadId,
                 runId: effect.request.runId,
                 scopeId: effect.request.scopeId,

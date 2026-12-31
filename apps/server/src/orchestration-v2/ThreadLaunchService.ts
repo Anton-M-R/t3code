@@ -81,6 +81,7 @@ import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import * as EtraWorkspace from "../workspace/EtraWorkspace.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
@@ -713,6 +714,18 @@ const make = Effect.gen(function* () {
       ),
     );
 
+    if (input.workspaceStrategy.type !== "root" && (yield* EtraWorkspace.configured)) {
+      const deny = mapError(input, "provision-worktree", threadId);
+      const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(deny));
+      if (
+        shell?.projectId !== project.id ||
+        (yield* EtraWorkspace.writer(shell, threadId).pipe(Effect.mapError(deny)))
+      ) {
+        return yield* deny(
+          "ETRA manages this working copy. Use the project folder instead of a Git worktree.",
+        );
+      }
+    }
     const reused = input.reusedWorktree;
     const tracked = input.workspaceStrategy.type === "worktree" || reused !== undefined;
     let createdWorktreePath: string | null = null;

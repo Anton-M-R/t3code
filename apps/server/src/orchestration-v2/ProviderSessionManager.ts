@@ -396,8 +396,11 @@ export class ProviderSessionManagerV2 extends Context.Service<
   ProviderSessionManagerV2Shape
 >()("t3/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
 
+const encodeWriterKey = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+
 interface LiveSessionEntry {
   readonly openedCwd: string | null;
+  readonly writerKey: string | undefined;
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly lastDetachedThreadId?: ThreadId;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
@@ -747,6 +750,9 @@ export const layerWithOptions = (
           }),
       );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
+      // Removal from sessions starts shutdown. Only a successful scope close
+      // confirms that an isolated process no longer owns its writer.
+      const writerScopes = new Set<ProviderSessionId>();
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
       const releaseCleanups = yield* FiberSet.make();
@@ -1947,6 +1953,11 @@ export const layerWithOptions = (
         annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
       ) {
         const closeFiber = yield* Scope.close(scope, Exit.void).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              if (annotations.providerSessionId) writerScopes.delete(annotations.providerSessionId);
+            }),
+          ),
           Effect.exit,
           Effect.forkDetach({ startImmediately: true }),
         );
@@ -3982,7 +3993,17 @@ export const layerWithOptions = (
                   Effect.sync(() => openScopes.add(openScope)),
                   () => Effect.sync(() => openScopes.delete(openScope)),
                 );
-              const cwd = input.runtimePolicy.cwd;
+              const { cwd, etraWriter } = input.runtimePolicy;
+              // The macOS sandbox is fixed at spawn. A new inode or access mode needs
+              // a new process, even if Codex can resume the same native thread.
+              const writerKey =
+                etraWriter &&
+                encodeWriterKey([
+                  input.threadId,
+                  etraWriter.identity,
+                  etraWriter.launcher,
+                  input.runtimePolicy.runtimeMode,
+                ]);
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
                   Effect.map((stat) => stat.type === "Directory"),
@@ -4034,9 +4055,10 @@ export const layerWithOptions = (
               // Shared sessions may legitimately serve threads in different directories.
               const workspaceChanged =
                 existing !== undefined &&
-                !existing.supportsMultipleProviderThreads &&
-                existing.attachedThreadIds.has(input.threadId) &&
-                existing.openedCwd !== cwd;
+                (existing.writerKey !== writerKey ||
+                  (!existing.supportsMultipleProviderThreads &&
+                    existing.attachedThreadIds.has(input.threadId) &&
+                    existing.openedCwd !== cwd));
               if (
                 existing &&
                 (workspaceChanged ||
@@ -4085,12 +4107,19 @@ export const layerWithOptions = (
                 // Released before the attach could hold it: open a fresh session instead.
               }
 
+              if (writerScopes.has(input.providerSessionId)) {
+                return yield* new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause: "The previous ETRA provider has not stopped. Retry after shutdown.",
+                });
+              }
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
-              const prepared = yield* prepareMcpSession(
-                input.threadId,
-                input.modelSelection.instanceId,
-              );
+              // A sandboxed process must never receive a credential for host tools.
+              const prepared = etraWriter
+                ? { mcpCredentialId: undefined, issued: false }
+                : yield* prepareMcpSession(input.threadId, input.modelSelection.instanceId);
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {
@@ -4124,6 +4153,7 @@ export const layerWithOptions = (
                   Effect.forkIn(sessionScope),
                 );
               }
+              if (etraWriter) writerScopes.add(input.providerSessionId);
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -4203,13 +4233,14 @@ export const layerWithOptions = (
                   .supportsMultipleProviderThreadsPerSession;
               const entry: LiveSessionEntry = {
                 openedCwd: cwd,
+                writerKey,
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
                 mcpCredentialIdByThread:
                   mcpCredentialId === undefined
                     ? new Map()
                     : new Map([[input.threadId, mcpCredentialId]]),
-                supportsMultipleProviderThreads: shared,
+                supportsMultipleProviderThreads: !etraWriter && shared,
                 viewedIdlePolicy,
                 runtime,
                 exposedRuntime,
@@ -4293,7 +4324,10 @@ export const layerWithOptions = (
           ),
         isLive: (providerSessionId) =>
           Ref.get(sessions).pipe(
-            Effect.map((current) => current.has(sessionKey(providerSessionId))),
+            Effect.map(
+              (current) =>
+                current.has(sessionKey(providerSessionId)) || writerScopes.has(providerSessionId),
+            ),
           ),
         get: Effect.fn("ProviderSessionManager.get")(
           function* (providerSessionId, options) {

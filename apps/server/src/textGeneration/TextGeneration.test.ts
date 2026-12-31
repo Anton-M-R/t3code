@@ -10,6 +10,7 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as Quiescence from "@t3tools/shared/Quiescence";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -95,6 +96,7 @@ const layerEmptySourceControlRegistry = Layer.effect(
 );
 
 const PREFLIGHT_PRIMARY_STATES = [
+  "ETRA managed only",
   "ready",
   "pending",
   "exhausted",
@@ -197,6 +199,10 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
         : {}),
     });
     const service = yield* TextGeneration.make.pipe(
+      Effect.provideService(
+        HostProcess.Environment,
+        primaryState === "ETRA managed only" ? { T3_ETRA_MANAGED_ONLY: "1" } : {},
+      ),
       Effect.provide(
         Layer.mergeAll(
           layerProviderInstanceRegistry(instances),
@@ -227,7 +233,10 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
         projectId,
       })
       .pipe(Effect.exit);
-    if (primaryState === "disabled, fallback disabled for project") {
+    if (
+      primaryState === "disabled, fallback disabled for project" ||
+      primaryState === "ETRA managed only"
+    ) {
       expect(Exit.isFailure(generated)).toBe(true);
       expect(calls).toEqual([]);
       return;

@@ -25,6 +25,10 @@ import * as ManagedProviders from "../policy/managedProviders.ts";
 import * as Settings from "../serverSettings.ts";
 import * as SecretResolver from "../secrets/SecretResolver.ts";
 import { BUILT_IN_DRIVERS, type BuiltInDriversEnv } from "./builtInDrivers.ts";
+import {
+  CODEX_DEFAULT_INSTANCE_ID,
+  CODEX_DRIVER_KIND,
+} from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderOrchestrationAdapterInfrastructure from "./ProviderOrchestrationAdapterInfrastructure.ts";
@@ -181,6 +185,32 @@ export const layer: Layer.Layer<
 > = Layer.unwrap(
   Effect.gen(function* () {
     const serverSettings = yield* Settings.ServerSettingsService;
+    // Drivers launch from the host environment, minus launch overrides a policy ignores.
+    const hostEnvironment = ManagedProviders.providerHostEnvironment(
+      serverSettings.managedPolicy,
+      yield* HostProcess.Environment,
+    );
+    // Instances of drivers the policy leaves out stay listed, as unavailable, so their threads
+    // explain why instead of losing their provider.
+    const registry = (configMap: ProviderInstanceConfigMap) =>
+      ProviderInstanceRegistry.layer({
+        drivers: BUILT_IN_DRIVERS,
+        configMap,
+        blockedReason: (driver) =>
+          ManagedProviders.disallowedDriverReason(serverSettings.managedPolicy, driver),
+      }).pipe(
+        Layer.provide(ProviderOrchestrationAdapterInfrastructure.layer),
+        Layer.provide(AcpRegistrySupport.layerFromHost),
+        Layer.provide(providerHostLayer),
+        Layer.provide(Layer.succeed(HostProcess.Environment, hostEnvironment)),
+        Layer.provide(SecretResolver.layer),
+      );
+
+    // Managed launch settings own the sole instance. A settings save must not start another CLI.
+    if (hostEnvironment.T3_ETRA_MANAGED_ONLY !== undefined) {
+      return registry({ [CODEX_DEFAULT_INSTANCE_ID]: { driver: CODEX_DRIVER_KIND } });
+    }
+
     yield* seedDevReplayInstance().pipe(
       Effect.catchCause((cause) => Effect.logWarning("Dev replay agent unavailable", cause)),
     );
@@ -189,33 +219,10 @@ export const layer: Layer.Layer<
     const initialSettings: ServerSettings | undefined = yield* serverSettings.getSettings.pipe(
       Effect.orElseSucceed(() => undefined),
     );
-    const initialConfigMap =
-      initialSettings === undefined
-        ? ({} as ProviderInstanceConfigMap)
-        : deriveProviderInstanceConfigMap(initialSettings);
-
-    // Drivers launch from the host environment, minus launch overrides a policy ignores.
-    const hostEnvironment = ManagedProviders.providerHostEnvironment(
-      serverSettings.managedPolicy,
-      yield* HostProcess.Environment,
-    );
-    // Instances of drivers the policy leaves out stay listed, as unavailable, so their threads
-    // explain why instead of losing their provider.
-    const layerMutable = ProviderInstanceRegistry.layer({
-      drivers: BUILT_IN_DRIVERS,
-      configMap: initialConfigMap,
-      blockedReason: (driver) =>
-        ManagedProviders.disallowedDriverReason(serverSettings.managedPolicy, driver),
-    }).pipe(
-      Layer.provide(ProviderOrchestrationAdapterInfrastructure.layer),
-      Layer.provide(AcpRegistrySupport.layerFromHost),
-      Layer.provide(providerHostLayer),
-      Layer.provide(Layer.succeed(HostProcess.Environment, hostEnvironment)),
-      Layer.provide(SecretResolver.layer),
-    );
-
     return layerSettingsWatcher(settingsChanges, initialSettings).pipe(
-      Layer.provideMerge(layerMutable),
+      Layer.provideMerge(
+        registry(initialSettings ? deriveProviderInstanceConfigMap(initialSettings) : {}),
+      ),
     );
   }),
 ) as Layer.Layer<

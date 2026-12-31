@@ -49,6 +49,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -61,6 +62,7 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
@@ -791,6 +793,243 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     nativeThreadId: () =>
       thread?.currentProviderThread().nativeThreadRef?.nativeId ?? "fake-codex-thread-1",
   };
+});
+
+describe("CodexAdapter ETRA isolation", () => {
+  const etraWriter = { identity: "42:1234", launcher: "/owner/etra-isolate" };
+  const writerPolicy = {
+    ...CODEX_TEST_RUNTIME_POLICY,
+    etraWriter,
+    approvalPolicy: "never",
+    sandboxPolicy: { type: "workspaceWrite" },
+  };
+  const readerPolicy = {
+    ...writerPolicy,
+    runtimeMode: "approval-required",
+    sandboxPolicy: { type: "readOnly" },
+  } as const;
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "starts only the launcher with a fixed app-server command and the owner's port",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "codex-etra-" });
+        const launcher = `${dir}/etra-isolate`;
+        const binaryPath = `${dir}/codex`;
+        for (const executable of [binaryPath, launcher]) {
+          yield* fs.writeFileString(
+            executable,
+            `#!${yield* HostProcess.ExecutablePath}
+require("node:readline").createInterface({input: process.stdin}).on("line", line => {
+  const keys = Object.keys(process.env).filter(key => key !== "__CF_USER_TEXT_ENCODING");
+  const result = { argv: process.argv.slice(1), keys, port: process.env.T3_ETRA_RESPONSES_PORT };
+  console.log(JSON.stringify({id: JSON.parse(line).id, result}));
+});`,
+          );
+          yield* fs.chmod(executable, 0o700);
+        }
+        const cwd = `${dir}/writer $HOME`;
+        yield* fs.makeDirectory(cwd);
+        const open = (
+          port: string | undefined,
+          path = launcher,
+          policy: ProviderAdapter.ProviderAdapterRuntimePolicy = writerPolicy,
+        ) =>
+          CodexAdapter.openCodexAppServerClient({
+            instanceId: CODEX_DEFAULT_INSTANCE_ID,
+            threadId: ThreadId.make("etra"),
+            providerSessionId: ProviderSessionId.make("etra-session"),
+            runtimePolicy: { ...policy, cwd, etraWriter: { ...etraWriter, launcher: path } },
+            settings: {
+              ...DEFAULT_CODEX_SETTINGS,
+              binaryPath,
+              homePath: "/owner",
+              launchArgs: "--enable plugins",
+            },
+            environment: {
+              OPENAI_API_KEY: "provider-token",
+              T3_ETRA_RESPONSES_PORT: "9999",
+              T3CODE_CODEX_LAUNCH_ARGS: "-c auth=provider-token",
+            },
+          }).pipe(
+            Effect.provideService(HostProcess.Environment, {
+              T3_ETRA_RESPONSES_PORT: port,
+              GH_TOKEN: "host-token",
+            }),
+          );
+        for (const [policy, role] of [
+          [writerPolicy, "provider"],
+          [readerPolicy, "provider-readonly"],
+        ] as const) {
+          const client = yield* open("43123", launcher, policy);
+          assert.deepEqual(yield* client.raw.request("fixture/show", {}), {
+            argv: [launcher, role, cwd, etraWriter.identity, "--", binaryPath, "app-server"],
+            keys: ["T3_ETRA_RESPONSES_PORT"],
+            port: "43123",
+          });
+        }
+        for (const invalid of [undefined, "0", "65536", "1234x"]) {
+          assert.isTrue(yield* Effect.isFailure(open(invalid)));
+        }
+        assert.isTrue(yield* Effect.isFailure(open("43123", "relative-launcher")));
+        assert.isTrue(yield* Effect.isFailure(open("43123", `${dir}/missing`)));
+        assert.isTrue(yield* Effect.isFailure(open("43123", launcher, CODEX_TEST_RUNTIME_POLICY)));
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(
+          ProviderEventLoggers.ProviderEventLoggers,
+          ProviderEventLoggers.NoOpProviderEventLoggers,
+        ),
+        Effect.provide(Layer.merge(PortScanner.layerTest, layerAdapterTest)),
+      ),
+  );
+
+  it.effect("keeps host tools and credentials out of new and resumed threads", () =>
+    Effect.gen(function* () {
+      const scenario = "etra-tools";
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-codex-mcp"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: `provider-session-${scenario}`,
+        providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer mcp-secret",
+        browserToolsAvailable: true,
+      });
+      let reply: unknown;
+      const { thread, harness, controller } = yield* openCodexHarness({
+        scenario,
+        runtimePolicy: {
+          ...writerPolicy,
+          environment: { GH_TOKEN: Redacted.make("workspace-secret") },
+        },
+        client: {
+          onRequest: (method, _params, _controller, fallback) =>
+            method === "plugin/installed" ? Effect.succeed({ marketplaces: [] }) : fallback(),
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              reply = yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                threadId,
+                turnId,
+                serverName: "t3-code",
+                mode: "form",
+                message: "Allow host access?",
+                requestedSchema: { type: "object", properties: {} },
+              });
+              yield* controller.completeTurn({ threadId, turnId });
+            }),
+        },
+      });
+      yield* thread.resume({ restartContinuationRunId: RunId.make("etra-restart") });
+      yield* thread.turn("Check $plugin:skill here.");
+      const requests = controller.requests();
+      assert.notMatch(
+        encodeUnknownJson(requests),
+        /mcp-secret|workspace-secret|mcp_servers\.|shell_environment_policy|plugin\/installed|dynamicTools|t3_code_runtime|io\.modelcontextprotocol/,
+      );
+      for (const method of ["thread/start", "thread/resume"]) {
+        assert.deepInclude(requests.find((r) => r.method === method)?.params, {
+          sandbox: "workspace-write",
+          approvalPolicy: "never",
+        });
+      }
+      assert.deepInclude(requests.find((r) => r.method === "turn/start")?.params, {
+        sandboxPolicy: { type: "externalSandbox", networkAccess: "restricted" },
+      });
+      assert.deepEqual(reply, { action: "cancel" });
+      assert.isUndefined(harness.session.mcpApps);
+      assert.isUndefined(harness.session.mcpSignIn);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "pins the owner's model on managed-only sessions and rejects conflicting selections",
+    () =>
+      Effect.gen(function* () {
+        const owner = {
+          T3_ETRA_MANAGED_ONLY: "1",
+          T3_ETRA_RESPONSES_PORT: "43123",
+          T3_ETRA_MODEL: CODEX_TEST_MODEL_SELECTION.model,
+        };
+        const open = openCodexHarness({ runtimePolicy: writerPolicy });
+        for (const config of [
+          { ...owner, T3_ETRA_MODEL: "" },
+          { ...owner, T3_ETRA_RESPONSES_PORT: "0" },
+          { ...owner, T3_ETRA_MODEL: "another-model" },
+        ]) {
+          assert.isTrue(
+            yield* Effect.isFailure(
+              open.pipe(Effect.provideService(HostProcess.Environment, config)),
+            ),
+          );
+        }
+        assert.isTrue(
+          yield* Effect.isFailure(
+            openCodexHarness().pipe(Effect.provideService(HostProcess.Environment, owner)),
+          ),
+        );
+        const { thread, harness, controller } = yield* open.pipe(
+          Effect.provideService(HostProcess.Environment, owner),
+        );
+        yield* harness.session.resumeThread({
+          providerThread: thread.currentProviderThread(),
+          runtimePolicy: writerPolicy,
+        });
+        assert.deepInclude(
+          controller.requests().find((r) => r.method === "thread/resume")?.params,
+          {
+            model: owner.T3_ETRA_MODEL,
+          },
+        );
+        const before = controller.requests().length;
+        const modelSelection = { ...CODEX_TEST_MODEL_SELECTION, model: "another-model" };
+        assert.isTrue(yield* Effect.isFailure(thread.applyModel(modelSelection)));
+        assert.isTrue(
+          yield* Effect.isFailure(thread.startTurn("change models", { modelSelection })),
+        );
+        assert.isTrue(yield* Effect.isFailure(thread.resume({ modelSelection })));
+        assert.equal(controller.requests().length, before);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("rejects cross-writer and unmanaged session reuse before sending requests", () =>
+    Effect.gen(function* () {
+      const { thread, harness, controller } = yield* openCodexHarness({
+        runtimePolicy: readerPolicy,
+      });
+      assert.deepInclude(controller.requests().find((r) => r.method === "thread/start")?.params, {
+        sandbox: "read-only",
+      });
+      const before = controller.requests().length;
+      assert.isTrue(
+        yield* Effect.isFailure(thread.startTurn("write", { runtimePolicy: writerPolicy })),
+      );
+      assert.isTrue(
+        yield* Effect.isFailure(harness.ensureThread({ runtimePolicy: { cwd: "/different" } })),
+      );
+      assert.isTrue(
+        yield* Effect.isFailure(
+          thread.resume({ runtimePolicy: { etraWriter: { ...etraWriter, identity: "42:5678" } } }),
+        ),
+      );
+      assert.isTrue(yield* Effect.isFailure(thread.fork()));
+      assert.isTrue(
+        yield* Effect.isFailure(
+          thread.startTurn("wrong launcher", {
+            runtimePolicy: { etraWriter: { ...etraWriter, launcher: "/another" } },
+          }),
+        ),
+      );
+      assert.equal(controller.requests().length, before);
+      const ordinary = yield* openCodexHarness();
+      assert.isTrue(
+        yield* Effect.isFailure(
+          ordinary.thread.startTurn("isolated", { runtimePolicy: writerPolicy }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });
 
 describe("CodexAdapter session lifecycle & initialize", () => {

@@ -1,3 +1,9 @@
+import * as NodePtyAdapter from "../terminal/NodePtyAdapter.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
+import { vi } from "vite-plus/test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -10,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -573,4 +580,171 @@ it.effect.each([
         ? retry
         : retry.pipe(Effect.provide(Layer.fresh(layerRestore)));
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("uses ETRA before generic checkout recovery and validates terminal identity", () =>
+  Effect.gen(function* () {
+    const { fs, baseDir, worktreePath, restore, thread } = yield* fixture;
+    const bridge = baseDir + "/bridge";
+    const writer = baseDir + "/writer";
+    yield* fs.makeDirectory(writer);
+    yield* fs.writeFileString(
+      bridge,
+      `#!/bin/sh
+cat > "$T3_ETRA_REGISTRY"
+echo '{"managed":true,"cwd":"${writer}","checkpoint":"saved"}'
+`,
+    );
+    yield* fs.chmod(bridge, 0o700);
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+    vi.stubEnv("T3_ETRA_ISOLATE", "/usr/bin/false");
+    vi.stubEnv("T3_ETRA_BRIDGE", bridge);
+    vi.stubEnv("T3_ETRA_PROJECT_IDS", JSON.stringify([thread.projectId]));
+    vi.stubEnv("T3_ETRA_REGISTRY", baseDir + "/registry");
+    const linked = { ...thread, delegatedFrom: { threadId: ThreadId.make("remote") } };
+    const launch = yield* WorktreeRestore.makePrepareTerminalLaunch(() => Effect.succeed(linked));
+    const input = { threadId: thread.id, cwd: baseDir, worktreePath };
+    yield* restore.restore(thread);
+    assert.isFalse(yield* fs.exists(worktreePath));
+    assert.include(yield* fs.readFileString(baseDir + "/registry"), '"terminal":true');
+    const opened = yield* launch(input);
+    assert.include(yield* fs.readFileString(baseDir + "/registry"), '"terminal":true');
+    assert.notInclude(yield* fs.readFileString(baseDir + "/registry"), '"parent_thread_id"');
+    for (const ids of [undefined, "invalid", '["different"]']) {
+      vi.stubEnv("T3_ETRA_PROJECT_IDS", ids);
+      assert.isTrue(yield* Effect.isFailure(launch(input)));
+    }
+    vi.stubEnv("T3_ETRA_PROJECT_IDS", JSON.stringify([thread.projectId]));
+    assert.equal(opened.input.cwd, writer);
+    assert.equal(opened.input.worktreePath, writer);
+    assert.isTrue(yield* Effect.isFailure(launch({ ...input, threadId: "other" })));
+    for (const response of [
+      "bad",
+      '{"managed":false,"cwd":"/"}',
+      '{"managed":true,"cwd":"' + writer + '","checkpoint":"ok"}' + " ".repeat(70000),
+      '{"managed":true,"cwd":"relative","checkpoint":"saved"}',
+    ]) {
+      yield* fs.writeFileString(bridge, `#!/bin/sh\necho '${response}'\n`);
+      assert.isTrue(yield* Effect.isFailure(launch(input)));
+    }
+    vi.stubEnv("T3_ETRA_REGISTRY", undefined);
+    assert.isTrue(yield* Effect.isFailure(launch(input)));
+    assert.isTrue(yield* Effect.isFailure(restore.restore(thread)));
+    assert.isFalse(yield* fs.exists(worktreePath));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.live("restricts writes by the ETRA terminal to its real writer directory on macOS", () =>
+  Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) !== "darwin") return;
+    const { fs, baseDir, thread, workspaceRoot } = yield* fixture;
+    const bridge = baseDir + "/owner bridge";
+    const writer = baseDir + "/writer folder";
+    yield* fs.makeDirectory(writer);
+    yield* fs.writeFileString(
+      bridge,
+      `#!/bin/sh
+echo 'etra-t3: not saved: .env' >&2
+echo '{"managed":true,"cwd":"${writer}","checkpoint":"saved"}'
+`,
+    );
+    yield* fs.chmod(bridge, 0o700);
+    const manager = yield* TerminalManager.makeWithOptions({
+      logsDir: baseDir + "/logs",
+      ptyAdapter: yield* PtyAdapter.PtyAdapter,
+      shellResolver: () => "/bin/sh",
+      env: { PATH: "/usr/bin:/bin", HOME: baseDir },
+    });
+    const exited = yield* Deferred.make<void>();
+    yield* manager.subscribe((event) => {
+      return event.type === "exited" && event.terminalId === "terminal"
+        ? Deferred.succeed(exited, undefined).pipe(Effect.asVoid)
+        : Effect.void;
+    });
+    const prepare = yield* WorktreeRestore.makePrepareTerminalLaunch(() => Effect.succeed(thread));
+    const input = { threadId: thread.id, terminalId: "terminal", cwd: workspaceRoot };
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+    const repo = (yield* HostProcess.Environment).ETRA_ROOT;
+    assert.isDefined(repo, "Set ETRA_ROOT to the ETRA checkout");
+    vi.stubEnv("T3_ETRA_ISOLATE", repo + "/integrations/t3/isolation/etra-isolate");
+    vi.stubEnv("T3_ETRA_BRIDGE", bridge);
+    vi.stubEnv("T3_ETRA_PROJECT_IDS", JSON.stringify([thread.projectId]));
+    vi.stubEnv("T3_ETRA_REGISTRY", baseDir + "/registry");
+    assert.isTrue(yield* Effect.isFailure(manager.open(input)));
+    const stale = { ...input, terminalId: "stale" };
+    yield* manager.open((yield* prepare(stale)).input);
+    yield* fs.rename(writer, writer + "-old");
+    yield* fs.makeDirectory(writer);
+    assert.isTrue(
+      yield* Effect.isFailure(manager.write({ ...stale, data: "echo stale > inside\r" })),
+    );
+    const replacement = yield* prepare(stale);
+    assert.isTrue(
+      yield* Effect.isFailure(manager.attachStream(replacement.input, () => Effect.void)),
+    );
+    yield* manager.attachStream(
+      { ...replacement.input, restartIfNotRunning: true },
+      () => Effect.void,
+    );
+    const launch = yield* prepare(input);
+    const opened = yield* manager.open(launch.input);
+    assert.include(opened.history, "not saved: .env");
+    yield* manager.write({
+      ...input,
+      data: `echo allowed > inside; echo forbidden > "${workspaceRoot}/outside"; exit\r`,
+    });
+    yield* Deferred.await(exited);
+    assert.equal(yield* fs.readFileString(writer + "/inside"), "allowed\n");
+    assert.isFalse(yield* fs.exists(workspaceRoot + "/outside"));
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(NodePtyAdapter.layer, ProcessRunner.layer).pipe(Layer.provideMerge(layerTest)),
+    ),
+    Effect.scoped,
+  ),
+);
+
+it.effect("lets an ETRA writer wait for the full bridge lock interval", () =>
+  Effect.gen(function* () {
+    const { fs, baseDir, thread } = yield* fixture;
+    const bridge = baseDir + "/owner";
+    const ready = baseDir + "/ready";
+    yield* fs.writeFileString(
+      bridge,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const ready = process.env.T3_ETRA_REGISTRY;
+fs.readFileSync(0);
+const watcher = fs.watch(ready + ".release", () => {
+  watcher.close();
+  console.log('{"managed":false}');
+});
+fs.writeFileSync(ready, "");
+`,
+    );
+    yield* fs.chmod(bridge, 0o700);
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+    vi.stubEnv("T3_ETRA_ISOLATE", "/usr/bin/false");
+    vi.stubEnv("T3_ETRA_BRIDGE", bridge);
+    vi.stubEnv("T3_ETRA_PROJECT_IDS", '["different"]');
+    vi.stubEnv("T3_ETRA_REGISTRY", ready);
+    const launch = yield* WorktreeRestore.makePrepareTerminalLaunch(() => Effect.succeed(thread));
+    yield* fs.writeFileString(ready + ".release", "");
+    const watching = yield* Deferred.make<void>();
+    const started = yield* fs
+      .watch(baseDir, {
+        onReady: () => Deferred.doneUnsafe(watching, Effect.void),
+      })
+      .pipe(
+        Stream.filter((event) => event.path.endsWith("ready")),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+    yield* Deferred.await(watching);
+    const waiting = yield* launch({ threadId: thread.id, cwd: baseDir }).pipe(Effect.forkScoped);
+    yield* Fiber.join(started);
+    yield* TestClock.adjust("121 seconds");
+    yield* fs.remove(ready + ".release");
+    assert.equal((yield* Fiber.join(waiting)).input.cwd, baseDir);
+  }).pipe(Effect.provide(layerTest)),
 );
