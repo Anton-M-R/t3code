@@ -3497,23 +3497,7 @@ export const layer: Layer.Layer<
       }
       if (writer)
         events.push(
-          yield* EtraWorkspace.notice(
-            idAllocator,
-            run,
-            "prepare",
-            [
-              "ETRA opened " + writer.checkpoint + ".",
-              run.ordinal === 1
-                ? writer.normal
-                  ? "ETRA uses the selected provider’s permissions without the local trial sandbox. Setup and settle scripts and rewind are disabled."
-                  : "Setup and settle scripts, editor saves and rewind are disabled. Use this conversation’s terminal to edit files."
-                : undefined,
-              writer.notice,
-            ]
-              .filter(Boolean)
-              .join("\n"),
-            writer.notice ? "warning" : "info",
-          ),
+          yield* EtraWorkspace.receipt(idAllocator, projectionStore, run, "prepare", writer),
         );
       const runningWrite = yield* eventSink.writeIfRunCurrent({
         threadId: projection.thread.id,

@@ -12,6 +12,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { capMode, configured, normalProviders, projectIds } from "./EtraConfiguration.ts";
 export { configured } from "./EtraConfiguration.ts";
+import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
 
@@ -220,9 +221,53 @@ export const notice = Effect.fn("EtraWorkspace.notice")(function* (
 
 type Writer = NonNullable<Effect.Success<ReturnType<typeof writer>>>;
 
-export function captureMessage(receipt: Writer) {
-  const count = receipt.changedCount;
-  const paths = receipt.changed?.map((path) => quoted(path)).join(", ");
+/** Reports the files that ETRA opened or saved. It warns only about news in this conversation. */
+export const receipt = Effect.fn("EtraWorkspace.receipt")(function* (
+  ids: IdAllocator.IdAllocatorV2["Service"],
+  projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "getThreadRecords">,
+  run: OrchestrationV2Run,
+  phase: "prepare" | "capture",
+  writer: Writer,
+) {
+  const { turnItems } = yield* projections
+    .getThreadRecords(run.threadId, ["turnItems"], { turnItemTypes: ["system_notice"] })
+    .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })));
+  // A retry writes the same item again and must keep its text.
+  const id = ids.derive.runSignalTurnItem({ runId: run.id, signal: "etra-" + phase });
+  const shown = new Set(
+    turnItems.flatMap((item) =>
+      item.type === "system_notice" && item.id !== id ? item.message.split("\n") : [],
+    ),
+  );
+  const news = writer.notice
+    .split("\n")
+    .filter((line) => !(/^etra-t3: (not saved|check): /.test(line) && shown.has(line)))
+    .join("\n");
+  const message =
+    phase === "capture"
+      ? saved(writer)
+      : [
+          "ETRA opened " + writer.checkpoint + ".",
+          run.ordinal === 1
+            ? writer.normal
+              ? "ETRA uses the selected provider’s permissions without the local trial sandbox. Setup and settle scripts and rewind are disabled."
+              : "Setup and settle scripts, editor saves and rewind are disabled. Use this conversation’s terminal to edit files."
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+  return yield* notice(
+    ids,
+    run,
+    phase,
+    news ? message + "\n" + news : message,
+    news || writer.interrupted ? "warning" : "info",
+  );
+});
+
+function saved(writer: Writer) {
+  const count = writer.changedCount;
+  const paths = writer.changed?.map((path) => quoted(path)).join(", ");
   const summary =
     count === undefined
       ? ""
@@ -230,11 +275,10 @@ export function captureMessage(receipt: Writer) {
         ? "No paths changed."
         : String(count) + (count === 1 ? " path changed." : " paths changed.");
   return [
-    receipt.interrupted ? "ETRA saved interrupted work." : "ETRA saved.",
+    writer.interrupted ? "ETRA saved interrupted work." : "ETRA saved.",
     summary,
     paths,
-    "Receipt " + receipt.checkpoint + ".",
-    receipt.notice,
+    "Receipt " + writer.checkpoint + ".",
   ]
     .filter(Boolean)
     .join(" ");

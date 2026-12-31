@@ -43,6 +43,11 @@ if (fs.existsSync(path + ".warn")) {
   if (request.resume) console.error("etra-t3: not saved: .secret");
   if (request.op === "capture") console.error("etra-t3: not saved: .env" + "x".repeat(70000));
 }
+if (fs.existsSync(path + ".gaps")) {
+  const captures = fs.readFileSync(path, "utf8").split('"op":"capture"').length - 1;
+  const turn = request.op === "capture" ? captures - 1 : captures;
+  console.error(fs.readFileSync(path + ".gaps", "utf8").split("|")[turn]);
+}
 if (request.op === "prepare" && fs.existsSync(path + ".replace") && !fs.existsSync(__dirname + "/old")) {
   fs.renameSync(__dirname + "/parent", __dirname + "/old");
   fs.mkdirSync(__dirname + "/parent");
@@ -484,6 +489,42 @@ it.effect("shows the ETRA recovery exclusions in the completed turn", () =>
         assert.include(notices, "not saved: .secret");
         assert.include(notices, "not saved: .env");
         assert.include(notices, "truncated");
+      }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("shows each ETRA gap list once in a conversation", () =>
+  Effect.gen(function* () {
+    const { registry, fs } = yield* fixture;
+    const turn = (text: string) => [
+      Story.when(Thread.send(parent, text)),
+      ...Story.turnStarts(parent, new RegExp(text + "$", "s")),
+      Story.emit(Provider.turnCompleted(parent)),
+    ];
+    const old = "etra-t3: check: 2 gaps: old";
+    const fresh = "etra-t3: check: 2 gaps: new";
+    const restored = "etra-t3: restored the last saved files";
+    yield* fs.writeFileString(registry + ".gaps", [old, old, fresh + "\n" + restored].join("|"));
+    yield* story(
+      Story.when(Thread.create(parent)),
+      ...turn("One"),
+      ...turn("Two"),
+      ...turn("Three"),
+      Story.projection(parent, ({ turnItems }) => {
+        const notices = turnItems.filter((item) => item.type === "system_notice");
+        const shown = (line: string) =>
+          notices.flatMap((item, index) =>
+            item.message.split("\n").includes(line) ? [index] : [],
+          );
+        // Each turn has a message when it opens the files and one when it saves them.
+        assert.deepEqual(shown(old), [0]);
+        assert.deepEqual(shown(fresh), [4]);
+        assert.deepEqual(shown(restored), [4, 5]);
+        assert.deepEqual(
+          notices.map((item) => item.level),
+          ["warning", "info", "info", "info", "warning", "warning"],
+        );
       }),
     );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

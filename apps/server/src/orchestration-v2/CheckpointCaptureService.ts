@@ -397,15 +397,7 @@ export const layer: Layer.Layer<
                 }),
               },
               ...(writer && run.startedAt !== null
-                ? [
-                    yield* EtraWorkspace.notice(
-                      ids,
-                      run,
-                      "capture",
-                      EtraWorkspace.captureMessage(writer),
-                      writer.notice || writer.interrupted ? "warning" : "info",
-                    ),
-                  ]
+                ? [yield* EtraWorkspace.receipt(ids, projections, run, "capture", writer)]
                 : []),
               ...(stopRequest?.type !== "run_interrupt_request"
                 ? []
