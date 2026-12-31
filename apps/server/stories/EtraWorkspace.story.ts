@@ -2,6 +2,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as CodexAdapter from "../src/orchestration-v2/Adapters/CodexAdapter.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { vi } from "vite-plus/test";
@@ -149,6 +150,7 @@ it.effect.each(["full-access", "approval-required"] as const)(
       );
       assert.isDefined(actual);
       assert.equal(actual.runtimePolicy.etraWriter?.launcher, "/usr/bin/false");
+      assert.isUndefined(actual.runtimePolicy.etraNormalWriter);
       const params = yield* CodexAdapter.buildCodexTurnStartParams({
         nativeThreadId: "local-test",
         codexInput: [{ type: "text", text: "Edit" }],
@@ -200,7 +202,161 @@ it.effect("reopens the isolated session on writer replacement and access mode ch
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("blocks unsupported providers only for managed projects", () =>
+it.effect("does not load an unbound native import or silently discard its history", () =>
+  Effect.gen(function* () {
+    yield* fixture;
+    vi.stubEnv("T3_ETRA_PROVIDER_MODE", "normal");
+    const ref = {
+      driver: ProviderDriverKind.make("codex"),
+      nativeId: "original",
+      strength: "strong",
+    } as const;
+    yield* story(
+      Story.when(Thread.create(parent, { importedNativeThread: { ref } })),
+      Story.when(Thread.send(parent, "Continue")),
+      Story.runs(parent, ["failed"]),
+      Story.projection(parent, ({ turnItems }) => {
+        assert.match(
+          turnItems.findLast((item) => item.type === "error")?.failure?.message ?? "",
+          /imported session/,
+        );
+      }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "carries prior T3 history into a new native session after binding an existing project",
+  () =>
+    Effect.gen(function* () {
+      const { registry, root, fs } = yield* fixture;
+      vi.stubEnv("T3_ETRA_PROVIDER_MODE", "normal");
+      vi.stubEnv("T3_ETRA_PROJECT_IDS", '["other"]');
+      vi.stubEnv("T3_ETRA_REGISTRY", registry + ".initial");
+      yield* fs.writeFileString(registry + ".initial.unmanaged", "");
+      const run = Story.make({
+        name: "etra",
+        providers: { codex: { scriptResumeThread: true, scriptEnsureThread: true } },
+      });
+      yield* run(
+        Story.when(Thread.create(parent, { worktreePath: root })),
+        Story.when(Thread.send(parent, "Initial constraints")),
+        Story.call(Provider.ensureThread, { threadId: parent }),
+        Story.succeed(Provider.ensureThread),
+        Story.turnStarts(parent),
+        Story.emit(Provider.assistantMessage(parent, "Keep 3 mm")),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.emit(Provider.streamEnded(parent)),
+        Story.projection(parent, () => {
+          vi.stubEnv("T3_ETRA_PROJECT_IDS", '["project:etra"]');
+          vi.stubEnv("T3_ETRA_REGISTRY", registry);
+        }),
+        Story.when(Thread.send(parent, "Continue")),
+        Story.call(Provider.ensureThread, { threadId: parent }),
+        Story.succeed(Provider.ensureThread),
+        Story.call(Provider.startTurn, {
+          threadId: parent,
+          cwd: root + "/parent",
+          text: /Keep 3 mm.*Continue$/s,
+        }),
+        Story.succeed(Provider.startTurn),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("uses the chosen providers and the same writer across normal mode switches", () =>
+  Effect.gen(function* () {
+    const { registry, root, fs } = yield* fixture;
+    vi.stubEnv("T3_ETRA_PROVIDER_MODE", "normal");
+    yield* fs.writeFileString(registry + ".brief", "");
+    const astra = { instanceId: ProviderInstanceId.make("personal"), model: "gpt-6.3-astra" };
+    const claude = { instanceId: ProviderInstanceId.make("work"), model: "selected-sonnet" };
+    const run = Story.make({
+      name: "etra",
+      defaultModel: { instanceId: ProviderInstanceId.make("third"), model: "selected-gemini" },
+      providers: {
+        personal: { driver: "codex", scriptOpenSession: true },
+        work: { driver: "claudeAgent", scriptOpenSession: true },
+        third: { driver: "antigravity" },
+      },
+    });
+    const { personal, work, third } = run.providers;
+    const cwd = root + "/parent";
+    yield* run(
+      Story.when(Thread.create(parent, { worktreePath: root, modelSelection: astra })),
+      Story.when(Thread.send(parent, "Start")),
+      Story.call(personal.openSession, { threadId: parent, cwd, model: astra.model }),
+      Story.succeed(personal.openSession),
+      Story.turnStarts(parent, /untrusted project data.*3 mm.*Start$/s, { provider: personal }),
+      Story.emit(Provider.assistantMessage(parent, "Saved the cover")),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.switchProvider(parent, claude)),
+      Story.when(Thread.send(parent, "Recheck")),
+      Story.call(work.openSession, { threadId: parent, cwd, model: claude.model }),
+      Story.succeed(work.openSession),
+      Story.call(work.startTurn, { threadId: parent, cwd, text: /Saved the cover.*Recheck$/s }),
+      Story.succeed(work.startTurn),
+      Story.emit(Provider.turnRunning(parent)),
+      Story.emit(Provider.assistantMessage(parent, "Checked the cover")),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.switchProvider(parent, astra)),
+      Story.when(Thread.send(parent, "Continue")),
+      Story.call(personal.openSession, { threadId: parent, cwd, model: astra.model }),
+      Story.succeed(personal.openSession),
+      Story.turnStarts(parent, /Checked the cover.*Continue$/s, { provider: personal }),
+      Story.projection(parent, ({ turnItems }) => {
+        assert.lengthOf(
+          turnItems.filter(
+            (item) => item.type === "system_notice" && item.message.includes("local trial sandbox"),
+          ),
+          1,
+        );
+      }),
+      Story.when(Thread.delegate(parent, "Test", { as: child })),
+      Story.call(third.startTurn, {
+        threadId: child,
+        cwd: root + "/child",
+        model: "selected-gemini",
+      }),
+      Story.succeed(third.startTurn),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each(["full-access", "approval-required"] as const)(
+  "uses normal provider authentication and caps a managed %s turn",
+  (runtimeMode) =>
+    Effect.gen(function* () {
+      const { root } = yield* fixture;
+      vi.stubEnv("T3_ETRA_PROVIDER_MODE", "normal");
+      let actual: ProviderAdapter.ProviderAdapterTurnInput | undefined;
+      yield* story(
+        Story.when(Thread.create(parent, { runtimeMode, worktreePath: root })),
+        Story.when(Thread.send(parent, "Write")),
+        Story.call(Provider.startTurn, { threadId: parent, cwd: root + "/parent" }),
+        Story.fail(Provider.startTurn, (view) => {
+          actual = view.raw;
+          return Provider.startError("Stop after request inspection", {
+            refusedBeforePrompt: true,
+          })(view);
+        }),
+      );
+      assert.isDefined(actual);
+      assert.isUndefined(actual.runtimePolicy.etraWriter);
+      assert.isTrue(actual.runtimePolicy.etraNormalWriter);
+      assert.isUndefined(actual.runtimePolicy.workspace);
+      assert.isUndefined(actual.runtimePolicy.environment);
+      assert.equal(
+        actual.runtimePolicy.runtimeMode,
+        runtimeMode === "full-access" ? "auto-accept-edits" : runtimeMode,
+      );
+      assert.equal(actual.runtimePolicy.maxRuntimeMode, "auto-accept-edits");
+      assert.equal(actual.appThread.runtimeMode, actual.runtimePolicy.runtimeMode);
+      assert.equal(actual.appThread.worktreePath, actual.runtimePolicy.cwd);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("blocks unsupported providers only for managed projects in the local trial", () =>
   Effect.gen(function* () {
     const { registry, root, fs } = yield* fixture;
     const other = Story.make({ name: "etra", providers: { other: { driver: "claudeAgent" } } });

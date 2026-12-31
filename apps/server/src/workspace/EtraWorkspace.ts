@@ -10,7 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { configured, projectIds } from "./EtraConfiguration.ts";
+import { capMode, configured, normalProviders, projectIds } from "./EtraConfiguration.ts";
 export { configured } from "./EtraConfiguration.ts";
 import type * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -151,7 +151,14 @@ export const writer = Effect.fn("EtraWorkspace.writer")(function* (
       return yield* new EtraWorkspaceError({ detail: "Check the ETRA isolation launcher." });
     const identity = directoryIdentity(yield* fs.lstat(parsed.cwd));
     if (identity === null) return yield* new EtraWorkspaceError({});
-    return { ...parsed, cwd: yield* fs.realPath(parsed.cwd), launcher, identity, notice };
+    return {
+      ...parsed,
+      cwd: yield* fs.realPath(parsed.cwd),
+      launcher,
+      identity,
+      notice,
+      normal: normalProviders(env),
+    };
   }).pipe(
     Effect.provide(NodeServices.layer),
     Effect.mapError((cause) =>
@@ -235,8 +242,19 @@ export function captureMessage(receipt: Writer) {
 
 export function turnPolicy(
   policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
-  { cwd, identity, launcher }: Writer,
+  { cwd, identity, launcher, normal }: Writer,
 ) {
+  if (normal) {
+    // Keep the selected adapter's native approvals. Only the local trial uses
+    // the external sandbox and overrides its provider connection.
+    return {
+      etraNormalWriter: true as const,
+      cwd,
+      interactionMode: policy.interactionMode,
+      runtimeMode: capMode(policy.runtimeMode),
+      maxRuntimeMode: capMode(policy.maxRuntimeMode ?? "auto-accept-edits"),
+    };
+  }
   const { workspace: _workspace, environment: _environment, ...base } = policy;
   const sandbox = policy.sandboxPolicy;
   const writable =

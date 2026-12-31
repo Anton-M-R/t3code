@@ -205,6 +205,7 @@ import * as Schema from "effect/Schema";
 import * as Scheduler from "effect/Scheduler";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -3026,6 +3027,7 @@ export function makeClaudeQueryOptions(input: {
   readonly cwd: string | null;
   /** The thread's other folders: listed in the system prompt and granted as directories. */
   readonly workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"];
+  readonly etraNormalWriter?: boolean;
   readonly attachmentsDir?: string;
   readonly settings?: ClaudeSettings;
   readonly promptSuggestions?: boolean;
@@ -3058,6 +3060,26 @@ export function makeClaudeQueryOptions(input: {
   readonly claudeInChrome?: boolean;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
+  const flags = parseCliArgs(input.settings?.launchArgs ?? "", claudeLaunchArgParseOptions).flags;
+  let sdkSettings = input.sdkSettings;
+  if (input.etraNormalWriter) {
+    // Both CLI flags and --settings can grant access beyond the assigned writer policy.
+    delete flags["permission-mode"];
+    delete flags["dangerously-skip-permissions"];
+    delete flags["allow-dangerously-skip-permissions"];
+    delete flags.allowedTools;
+    delete flags["allowed-tools"];
+    if (typeof sdkSettings === "object" && sdkSettings.permissions) {
+      sdkSettings = {
+        ...sdkSettings,
+        permissions: Struct.omit(sdkSettings.permissions, [
+          "allow",
+          "defaultMode",
+          "additionalDirectories",
+        ]),
+      };
+    }
+  }
   const {
     // claudeLaunchArgDirectories reads every --add-dir into additionalDirectories.
     "add-dir": _launchArgAddDir,
@@ -3070,9 +3092,7 @@ export function makeClaudeQueryOptions(input: {
     // The SDK replaces this flag with options.settings, so it arrives read as sdkSettings.
     settings: _launchArgSettings,
     ...extraArgs
-  } = input.settings === undefined
-    ? {}
-    : parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags;
+  } = flags;
   // Claude Code overwrites its CLI append text with the SDK's initialize
   // appendSystemPrompt, so launch-argument text has to travel in that value.
   // The CLI puts file text before inline text and trims one trailing newline.
@@ -3100,9 +3120,9 @@ export function makeClaudeQueryOptions(input: {
       : (compiledSelection.settings as ClaudeSdkSettings);
   const querySettings =
     selectionSettings === undefined
-      ? input.sdkSettings
-      : typeof input.sdkSettings === "object" && input.sdkSettings !== null
-        ? ({ ...input.sdkSettings, ...selectionSettings } as ClaudeSdkSettings)
+      ? sdkSettings
+      : typeof sdkSettings === "object" && sdkSettings !== null
+        ? ({ ...sdkSettings, ...selectionSettings } as ClaudeSdkSettings)
         : selectionSettings;
   const autoCompactWindow =
     input.settings?.autoCompactWindow === undefined || input.settings.autoCompactWindow.length === 0
@@ -3260,7 +3280,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.cwd === null ? [] : [input.cwd]),
     ...(input.workspace?.extraRoots ?? []),
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
-    ...claudeLaunchArgDirectories(input.settings?.launchArgs),
+    ...(input.etraNormalWriter ? [] : claudeLaunchArgDirectories(input.settings?.launchArgs)),
   ];
   const withDirectories =
     additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
@@ -16871,6 +16891,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             resume: shouldResume,
             ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
             cwd: turnInput.runtimePolicy.cwd,
+            etraNormalWriter: turnInput.runtimePolicy.etraNormalWriter === true,
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),

@@ -10,9 +10,11 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as PendingUploadOwners from "../src/assets/PendingUploadOwners.ts";
@@ -154,6 +156,34 @@ const layerProjectOrchestration = Layer.mergeAll(
 );
 
 const layerLaunch = ThreadLaunch.layer.pipe(Layer.provideMerge(layerProjectOrchestration));
+
+export const etraWriter = Effect.fn("McpToolkitSupport.etraWriter")(function* (projectId: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-etracaller-" }));
+  const bridge = root + "/bridge";
+  const cwd = root + "/writer";
+  const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+  yield* fs.makeDirectory(cwd);
+  yield* fs.writeFileString(
+    bridge,
+    `#!/bin/sh
+cat >/dev/null
+printf '%s' '${yield* encode({ managed: true, cwd, checkpoint: "revision" })}'
+`,
+  );
+  yield* fs.chmod(bridge, 0o700);
+  return {
+    cwd,
+    removeBridge: fs.remove(bridge),
+    env: {
+      T3_ETRA_PROVIDER_MODE: "normal",
+      T3_ETRA_PROJECT_IDS: yield* encode([projectId]),
+      T3_ETRA_BRIDGE: bridge,
+      T3_ETRA_ISOLATE: "/usr/bin/false",
+      T3_ETRA_REGISTRY: root + "/registry",
+    },
+  };
+});
 
 /**
  * Real supporting service graph for MCP orchestrator / project / thread toolkits over an

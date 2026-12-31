@@ -294,6 +294,8 @@ export interface ProviderSessionManagerV2Shape {
     readonly providerSessionId: ProviderSessionId;
     readonly modelSelection: ModelSelection;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
+    /** Authenticated provider sessions also belong to a single ETRA writer. */
+    readonly writerIdentity?: string;
     readonly expectedDriver?: ProviderDriverKind;
     readonly initialTurnAllowsPromptSuggestions?: boolean;
     readonly resumeFromSession?: OrchestrationV2ProviderSession;
@@ -397,6 +399,35 @@ export class ProviderSessionManagerV2 extends Context.Service<
 >()("t3/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
 
 const encodeWriterKey = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+// Reset and delegated task cleanup consult the persisted session, including
+// later adapter updates. A writer always owns its provider process exclusively.
+function writerRuntime(
+  runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
+): ProviderAdapter.ProviderAdapterSessionRuntime {
+  const dedicated = (session: OrchestrationV2ProviderSession) => {
+    const { capabilities } = session;
+    if (!capabilities.sessions.supportsMultipleProviderThreadsPerSession) return session;
+    return {
+      ...session,
+      capabilities: {
+        ...capabilities,
+        sessions: { ...capabilities.sessions, supportsMultipleProviderThreadsPerSession: false },
+      },
+    };
+  };
+  return {
+    ...runtime,
+    get providerSession() {
+      return dedicated(runtime.providerSession);
+    },
+    events: Stream.map(runtime.events, (event) =>
+      event.type === "provider_session.updated"
+        ? { ...event, providerSession: dedicated(event.providerSession) }
+        : event,
+    ),
+  };
+}
 
 interface LiveSessionEntry {
   readonly openedCwd: string | null;
@@ -3994,14 +4025,15 @@ export const layerWithOptions = (
                   () => Effect.sync(() => openScopes.delete(openScope)),
                 );
               const { cwd, etraWriter } = input.runtimePolicy;
-              // The macOS sandbox is fixed at spawn. A new inode or access mode needs
-              // a new process, even if Codex can resume the same native thread.
+              const identity = etraWriter?.identity ?? input.writerIdentity;
+              // A new writer or access mode requires a new process. Only the
+              // local trial also binds a sandbox launcher at spawn.
               const writerKey =
-                etraWriter &&
+                identity &&
                 encodeWriterKey([
                   input.threadId,
-                  etraWriter.identity,
-                  etraWriter.launcher,
+                  identity,
+                  etraWriter?.launcher ?? "",
                   input.runtimePolicy.runtimeMode,
                 ]);
               if (cwd !== null) {
@@ -4153,8 +4185,8 @@ export const layerWithOptions = (
                   Effect.forkIn(sessionScope),
                 );
               }
-              if (etraWriter) writerScopes.add(input.providerSessionId);
-              const runtime = yield* installationGate
+              if (writerKey) writerScopes.add(input.providerSessionId);
+              const opened = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
                   adapter.openSession({
@@ -4217,6 +4249,7 @@ export const layerWithOptions = (
                     attributes: { provider: adapter.driver, operation: "open" },
                   }),
                 );
+              const runtime = writerKey === undefined ? opened : writerRuntime(opened);
               const eventSubscribers = yield* Ref.make<ReadonlyMap<number, SessionSubscriber>>(
                 new Map(),
               );
@@ -4240,7 +4273,7 @@ export const layerWithOptions = (
                   mcpCredentialId === undefined
                     ? new Map()
                     : new Map([[input.threadId, mcpCredentialId]]),
-                supportsMultipleProviderThreads: !etraWriter && shared,
+                supportsMultipleProviderThreads: shared,
                 viewedIdlePolicy,
                 runtime,
                 exposedRuntime,

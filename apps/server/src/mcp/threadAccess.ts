@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import { capMode, normalProject } from "../workspace/EtraConfiguration.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -195,6 +196,14 @@ export interface Caller {
   readonly limits: CallerLimits;
 }
 
+export const limitCaller = Effect.fn("mcp.limitCaller")(function* <
+  T extends Pick<OrchestrationV2ThreadShell, "projectId" | "runtimeMode">,
+>(thread: T) {
+  return (yield* normalProject(thread.projectId))
+    ? { ...thread, runtimeMode: capMode(thread.runtimeMode) }
+    : thread;
+});
+
 export const readCaller = Effect.fn("mcp.readCaller")(function* () {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   if (!scope.capabilities.has("orchestration")) {
@@ -217,15 +226,16 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
       limits: McpInvocationContext.clientModeCeiling(scope.client),
     } satisfies Caller;
   }
-  const caller = yield* threads
+  const shell = yield* threads
     .getThreadShell(scope.thread.threadId)
     .pipe(Effect.mapError(unavailable));
-  if (caller === null || caller.deletedAt !== null) {
+  if (shell === null || shell.deletedAt !== null) {
     return yield* new OrchestratorMcpFailure({
       code: "thread_not_found",
       message: "The calling thread was not found.",
     });
   }
+  const caller = yield* limitCaller(shell);
   return {
     scope,
     threads,

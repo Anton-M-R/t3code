@@ -45,6 +45,7 @@ import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
+import { normalProject } from "../workspace/EtraConfiguration.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import {
   discoverFolders,
@@ -645,10 +646,13 @@ export const make = Effect.gen(function* () {
         })();
 
   const checkBinding = Effect.fn("ProjectService.checkBinding")(function* (projectId: ProjectId) {
-    if ((yield* HostProcess.Environment).T3_ETRA_MANAGED_ONLY !== undefined) {
+    if (
+      (yield* HostProcess.Environment).T3_ETRA_MANAGED_ONLY !== undefined ||
+      (yield* normalProject(projectId))
+    ) {
       return yield* new ProjectInvalidError({
         projectId,
-        detail: "ETRA binds this server to one project. Use the owner setup to change its folders.",
+        detail: "ETRA manages this project. Use the owner setup to change its folders.",
       });
     }
   });

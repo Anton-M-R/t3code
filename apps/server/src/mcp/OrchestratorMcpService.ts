@@ -188,11 +188,14 @@ import {
   assertTargetWithinLimits,
   isLiveCallerShell,
   launchCommandId,
+  limitCaller,
   readableDelegatedTaskId,
   targetRequired,
   threadNotFound,
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
+import { normalProject } from "../workspace/EtraConfiguration.ts";
+import * as EtraWorkspace from "../workspace/EtraWorkspace.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -1848,7 +1851,11 @@ const make = Effect.gen(function* () {
   const loadCallerRecords = <K extends "runs">(threadId: ThreadId, fields: ReadonlyArray<K>) =>
     loadThreadRecords(threadId, fields, {
       runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
-    });
+    }).pipe(
+      Effect.flatMap((records) =>
+        Effect.map(limitCaller(records.thread), (thread) => ({ ...records, thread })),
+      ),
+    );
 
   // A dispatcher thread holds thousands of tasks, each with its full prompt; read only the ones named.
   const loadTasks = (threadId: ThreadId, taskIds: ReadonlyArray<NodeId>) =>
@@ -2071,15 +2078,25 @@ const make = Effect.gen(function* () {
   const loadProviders = providerRegistry.getProviders;
 
   /** The folder the composer's model picker scans for this thread. */
-  const parentWorkspaceCwd = (parent: Pick<OrchestrationV2ThreadProjection, "thread">) =>
-    parent.thread.worktreePath
-      ? Effect.succeed(parent.thread.worktreePath)
-      : projects.getById(parent.thread.projectId).pipe(
-          Effect.map((project) =>
-            Option.getOrUndefined(Option.map(project, ({ workspaceRoot }) => workspaceRoot)),
-          ),
-          Effect.orElseSucceed(() => undefined),
-        );
+  const parentWorkspaceCwd = Effect.fn("OrchestratorMcpService.parentWorkspaceCwd")(function* (
+    parent: Pick<OrchestrationV2ThreadProjection, "thread">,
+  ) {
+    if (yield* normalProject(parent.thread.projectId)) {
+      const writer = yield* EtraWorkspace.writer(parent.thread, parent.thread.id).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (!writer)
+        return yield* failure("orchestration_error", "ETRA could not verify the parent writer.");
+      return writer.cwd;
+    }
+    if (parent.thread.worktreePath) return parent.thread.worktreePath;
+    return yield* projects.getById(parent.thread.projectId).pipe(
+      Effect.map((project) =>
+        Option.getOrUndefined(Option.map(project, ({ workspaceRoot }) => workspaceRoot)),
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+  });
 
   const scanWorkspace = (
     instanceId: ServerProvider["instanceId"],
@@ -3586,6 +3603,16 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      if (
+        input.isolation === "worktree" &&
+        !isRetryOfAcceptedDelegation &&
+        (yield* normalProject(parent.thread.projectId))
+      ) {
+        return yield* failure(
+          "invalid_request",
+          "ETRA gives each delegated task its own copy of the parent's current files. Omit isolation to use that copy.",
+        );
+      }
       const target = yield* resolveTargetRechecking({
         parent,
         target: input.target,
@@ -3780,7 +3807,7 @@ const make = Effect.gen(function* () {
         return yield* remoteDelegation.cancel(scope, remoteTask, input);
       }
       const key = yield* requestKey(input.clientRequestId);
-      const parentProjection = yield* loadThreadRecords(scope.thread.threadId, []);
+      const parentProjection = yield* loadCallerRecords(scope.thread.threadId, []);
       // Cancelling stops the child and every task under it, each a write to a
       // thread its user may have raised above the parent's modes since it was
       // delegated. All of them are checked before anything is stopped.
@@ -4113,7 +4140,7 @@ const make = Effect.gen(function* () {
                 initialMessage !== undefined &&
                 !created.storedEvents.some(({ event }) => event.type === "run.created")
               ) {
-                const currentParent = (yield* loadThreadRecords(scope.thread.threadId, [])).thread;
+                const currentParent = (yield* loadCallerRecords(scope.thread.threadId, [])).thread;
                 const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
                 yield* threadManagement
                   .dispatch({

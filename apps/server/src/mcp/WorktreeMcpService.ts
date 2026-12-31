@@ -26,6 +26,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
+import * as EtraWorkspace from "../workspace/EtraWorkspace.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { dispatchFailure, unavailable } from "./threadAccess.ts";
@@ -169,6 +170,16 @@ const make = Effect.gen(function* () {
       );
 
     const projection = yield* loadThread(scope);
+    if (
+      yield* EtraWorkspace.writer(projection.thread, scope.thread.threadId).pipe(
+        asOperationFailed("Unable to verify the ETRA writer"),
+      )
+    ) {
+      return yield* failure(
+        "invalid_request",
+        "ETRA manages this working copy. A Git worktree handoff is unavailable.",
+      );
+    }
     if (projection.thread.worktreePath !== null) {
       return yield* alreadyInWorktree(projection.thread.worktreePath);
     }
@@ -539,6 +550,18 @@ const make = Effect.gen(function* () {
       yield* requireCapability(callerScope);
       const scope = yield* requireThreadScope(callerScope);
       const projection = yield* loadThread(scope);
+      const writer = yield* EtraWorkspace.writer(projection.thread, scope.thread.threadId).pipe(
+        asOperationFailed("Unable to verify the ETRA writer"),
+      );
+      if (writer) {
+        return {
+          attached: false,
+          worktreePath: null,
+          branch: null,
+          projectWorkspaceRoot: writer.cwd,
+          defaultStartFromOrigin: false,
+        };
+      }
       const project = yield* loadProject(scope, projection.thread.projectId);
 
       const defaultStartFromOrigin = yield* readDefaultStartFromOrigin(project.id);

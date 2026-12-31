@@ -58,6 +58,8 @@ import {
 } from "./Adapters/ClaudeAdapterSupport.ts";
 import { withTurnStartLeases, withTurnStartReservation } from "../workspace/workspaceLease.ts";
 import { CODEX_DRIVER_KIND } from "./Adapters/CodexAdapterSupport.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { normalProviders } from "../workspace/EtraConfiguration.ts";
 import * as EtraWorkspace from "../workspace/EtraWorkspace.ts";
 import { projectFolders } from "../workspace/WorkspaceFolders.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -1042,9 +1044,10 @@ export const layer: Layer.Layer<
         (candidate) => candidate.id === run.providerThreadId,
       );
       const supportsWriter =
-        providerThread?.driver === CODEX_DRIVER_KIND &&
-        (!providerThread.nativeThreadRef ||
-          providerThread.nativeThreadRef.driver === CODEX_DRIVER_KIND);
+        normalProviders(yield* HostProcess.Environment) ||
+        (providerThread?.driver === CODEX_DRIVER_KIND &&
+          (!providerThread.nativeThreadRef ||
+            providerThread.nativeThreadRef.driver === CODEX_DRIVER_KIND));
       const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
       const isolatedSession = (instance: typeof run.providerInstanceId) =>
         ProviderSessionId.make("etra:" + EtraWorkspace.quoted([instance, threadId]));
@@ -1740,6 +1743,14 @@ export const layer: Layer.Layer<
               checkpointScope,
               sourceOrdinalWithinScope,
             });
+      // Imported and pre-binding native sessions can retain the original checkout.
+      // Carry T3 history to a new native thread before sending the first writer prompt.
+      const staleNativeSession =
+        writer !== undefined &&
+        providerThread.nativeThreadRef !== null &&
+        (providerThread.providerSessionId !== providerSessionId ||
+          (existingSessionProjection !== undefined &&
+            existingSessionProjection.cwd !== writer.cwd));
       const brokenNativeThread = providerThread.status === "error";
       const initialNativeThreadId = brokenNativeThread
         ? undefined
@@ -1775,6 +1786,17 @@ export const layer: Layer.Layer<
         !hasDeliveredTurn &&
         // The start window holds only some completed runs, so it can leave out an older delivered turn.
         !(yield* fullTurnRecords).providerTurns.some(deliveredHere);
+      if (staleNativeSession && requireExistingSession) {
+        const message =
+          "ETRA cannot resume an imported session from another folder without a local conversation history. Start a new conversation.";
+        yield* settleStartFailure({
+          signal: "etra-imported-session",
+          title: "ETRA cannot transfer this session",
+          error: new Error(message),
+          message,
+        });
+        return;
+      }
       // Opened without the broken native id, a session that was not live starts fresh.
       const opensFreshSession =
         brokenNativeThread &&
@@ -1792,14 +1814,16 @@ export const layer: Layer.Layer<
           providerSessionId,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
+          ...(writer?.normal ? { writerIdentity: writer.identity } : {}),
           expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
-          ...(existingSessionProjection === undefined ||
+          ...(staleNativeSession ||
+          existingSessionProjection === undefined ||
           (writer && existingSessionProjection.cwd !== writer.cwd)
             ? {}
             : { resumeFromSession: existingSessionProjection }),
-          ...(initialNativeThreadId == null ? {} : { initialNativeThreadId }),
+          ...(staleNativeSession || initialNativeThreadId == null ? {} : { initialNativeThreadId }),
           ...(requireExistingSession ? { requireExistingSession } : {}),
-          ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+          ...(staleNativeSession || providerThread.nativeMetadata?.itemIdentityVersion === undefined
             ? {}
             : {
                 initialProviderItemIdentityVersion:
@@ -1873,11 +1897,13 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const cutTurn = unsettledStoppedProviderTurn(
-        { runs: projection.runs, providerTurns },
-        run,
-        providerThread,
-      );
+      const cutTurn = staleNativeSession
+        ? undefined
+        : unsettledStoppedProviderTurn(
+            { runs: projection.runs, providerTurns },
+            run,
+            providerThread,
+          );
       // A cut turn the provider did not keep may itself have carried an earlier stopped request,
       // which is lost with it, so keep asking back to a turn the provider kept.
       const droppedCutTurns: Array<NonNullable<typeof cutTurn>> = [];
@@ -1962,6 +1988,7 @@ export const layer: Layer.Layer<
         return CUT_TURN_SETTLED;
       }
       const preparedCompaction =
+        staleNativeSession ||
         session.applyPreparedCompaction === undefined ||
         cutTurn !== undefined ||
         abandonedTurn !== undefined ||
@@ -2947,6 +2974,7 @@ export const layer: Layer.Layer<
         // The failed start that this run retries can leave the thread loaded, and then no load
         // tells the provider which run its restart load is for.
         if (
+          !staleNativeSession &&
           run.restartContinuationOfRunId !== undefined &&
           session.retryRestartLoad !== undefined
         ) {
@@ -2957,7 +2985,8 @@ export const layer: Layer.Layer<
           });
         }
         const resumed = yield* Effect.result(
-          uncertainDelivery ||
+          staleNativeSession ||
+            uncertainDelivery ||
             (nativeSessionLacksKeptTurns && !nativeSessionUnprompted) ||
             rejectedHistory
             ? Effect.fail(
@@ -2966,11 +2995,13 @@ export const layer: Layer.Layer<
                   threadId: projection.thread.id,
                   providerThreadId: providerThread.id,
                   runId,
-                  cause: uncertainDelivery
-                    ? "Uncertain native history injection"
-                    : nativeSessionLacksKeptTurns
-                      ? "Native session holds none of the kept conversation"
-                      : "Rejected native history",
+                  cause: staleNativeSession
+                    ? "The previous session belongs to another workspace."
+                    : uncertainDelivery
+                      ? "Uncertain native history injection"
+                      : nativeSessionLacksKeptTurns
+                        ? "Native session holds none of the kept conversation"
+                        : "Rejected native history",
                 }),
               )
             : session.resumeThread({
@@ -3055,15 +3086,17 @@ export const layer: Layer.Layer<
           driver: session.driver,
           providerThreadId: providerThread.id,
           runId,
-          reason: uncertainDelivery
-            ? "uncertain_history_delivery"
-            : nativeSessionLacksKeptTurns
-              ? "native_session_lacks_kept_turns"
-              : rejectedHistory
-                ? "rejected_native_history"
-                : resumed._tag === "Success"
-                  ? "handoff_budget_exhausted"
-                  : "resume_failed",
+          reason: staleNativeSession
+            ? "workspace_changed"
+            : uncertainDelivery
+              ? "uncertain_history_delivery"
+              : nativeSessionLacksKeptTurns
+                ? "native_session_lacks_kept_turns"
+                : rejectedHistory
+                  ? "rejected_native_history"
+                  : resumed._tag === "Success"
+                    ? "handoff_budget_exhausted"
+                    : "resume_failed",
           errorTag: resumed._tag === "Failure" ? resumed.failure._tag : "ContextHandoffBudgetError",
         });
         // Until a replacement starts, a retry must not resume or prompt the abandoned native
@@ -3458,7 +3491,9 @@ export const layer: Layer.Layer<
             [
               "ETRA opened " + writer.checkpoint + ".",
               run.ordinal === 1
-                ? "Setup and settle scripts, editor saves and rewind are disabled. Use this conversation’s terminal to edit files."
+                ? writer.normal
+                  ? "ETRA uses the selected provider’s permissions without the local trial sandbox. Setup and settle scripts and rewind are disabled."
+                  : "Setup and settle scripts, editor saves and rewind are disabled. Use this conversation’s terminal to edit files."
                 : undefined,
               writer.notice,
             ]
@@ -3839,7 +3874,13 @@ export const layer: Layer.Layer<
         : session;
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
-        appThread: projection.thread,
+        appThread: writer
+          ? {
+              ...projection.thread,
+              worktreePath: writer.cwd,
+              runtimeMode: resolvedRuntimePolicy.runtimeMode,
+            }
+          : projection.thread,
         providerSessionId,
         session: deliverySession,
         run: runningRun,

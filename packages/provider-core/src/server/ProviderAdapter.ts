@@ -71,6 +71,8 @@ export const ProviderAdapterRuntimeWorkspace = Schema.Struct({
 export type ProviderAdapterRuntimeWorkspace = typeof ProviderAdapterRuntimeWorkspace.Type;
 
 export const ProviderAdapterRuntimePolicy = Schema.Struct({
+  /** T3 selected the ETRA writer. Keep native provider auth and limit access to that folder. */
+  etraNormalWriter: Schema.optional(Schema.Literal(true)),
   /** Only the server assigns a managed writer and its process launcher. */
   etraWriter: Schema.optional(
     Schema.Struct({

@@ -53,6 +53,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -4461,6 +4462,59 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           );
         }
       }),
+  );
+
+  it.effect("uses the ETRA writer for model discovery and refuses a full-access delegation", () =>
+    Effect.gen(function* () {
+      const { cwd, env, removeBridge } = yield* McpToolkitSupport.etraWriter(projectId);
+      const scanned: string[] = [];
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const capabilities = yield* service.capabilities(scope);
+        assert.deepEqual(scanned, [cwd]);
+        assert.equal(capabilities.runtimeMode, "auto-accept-edits");
+        const denied = yield* service
+          .delegateTask(scope, { task: "Review.", runtimeMode: "full-access" })
+          .pipe(Effect.flip);
+        assert.equal(denied.code, "runtime_mode_escalation_denied");
+        const worktreeDenied = yield* service
+          .delegateTask(scope, { task: "Review.", isolation: "worktree" })
+          .pipe(Effect.flip);
+        assert.equal(worktreeDenied.code, "invalid_request");
+        assert.include(worktreeDenied.message, "ETRA");
+        yield* removeBridge;
+        assert.isTrue(yield* Effect.isFailure(service.capabilities(scope)));
+        assert.deepEqual(scanned, [cwd]);
+      }).pipe(
+        Effect.provide(
+          layerOrchestratorMcp({
+            providers: [
+              providerSnapshot({
+                instanceId: codexInstanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+              }),
+            ],
+            adapterInstanceIds: [codexInstanceId],
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                getThreadRecords: () => Effect.succeed(parentProjection([])),
+              }),
+            wrapProviderRegistry: (real) =>
+              ProviderRegistry.ProviderRegistry.of({
+                ...real,
+                refreshWorkspaceSnapshot: (input) =>
+                  Effect.sync(() => {
+                    scanned.push(input.scanCwd ?? input.cwd);
+                    return [];
+                  }),
+              }),
+          }),
+        ),
+        Effect.provideService(HostProcess.Environment, env),
+      );
+    }).pipe(Effect.scoped),
   );
 
   it.effect("a task may pick the agent's own mode only from a full-access parent", () =>

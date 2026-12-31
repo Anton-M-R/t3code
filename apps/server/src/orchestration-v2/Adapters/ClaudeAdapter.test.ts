@@ -711,6 +711,42 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.isUndefined(options.extraArgs?.["dangerously-skip-permissions"]);
   });
 
+  it.effect.each([
+    ["auto-accept-edits", "--permission-mode=auto", "acceptEdits"],
+    ["approval-required", "--dangerously-skip-permissions", "default"],
+  ] as const)(
+    "keeps the normal ETRA writer's %s policy and directories with %s",
+    ([runtimeMode, flag, expected]) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness({
+          runtimePolicy: {
+            etraNormalWriter: true,
+            runtimeMode,
+            maxRuntimeMode: "auto-accept-edits",
+          },
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            launchArgs: [
+              flag,
+              "--allow-dangerously-skip-permissions --allowedTools Bash --allowed-tools Edit",
+              "--add-dir ../one ../two --add-dir=/shared --verbose",
+              `--settings '{"permissions":{"allow":["Bash"],"deny":["WebFetch"],"defaultMode":"auto","additionalDirectories":["/outside"]}}'`,
+            ].join(" "),
+          },
+        });
+        yield* h.startTurn("Check the writer.");
+        const options = h.claude.latestOptions()!;
+        assert.equal(options.permissionMode, expected);
+        assert.isUndefined(options.allowDangerouslySkipPermissions);
+        assert.deepEqual(options.additionalDirectories, ["/workspace", h.attachmentsDir]);
+        assert.deepInclude(options.settings, { permissions: { deny: ["WebFetch"] } });
+        assert.isNull(options.extraArgs?.verbose);
+        for (const key of ["allow-dangerously-skip-permissions", "allowedTools", "allowed-tools"]) {
+          assert.isUndefined(options.extraArgs?.[key]);
+        }
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it("passes workspace folders and every --add-dir and --plugin-dir launch directory to Claude", () => {
     const options = ClaudeAdapter.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,

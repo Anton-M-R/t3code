@@ -115,6 +115,44 @@ const withProjectService = <A, E>(
 const readProjects = (baseDir: string) =>
   withProjectService(baseDir, (projects) => projects.snapshot);
 
+it.effect("adds several ETRA projects offline before the first server launch", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-etracli-" });
+    const home = NodePath.join(root, "profile");
+    const marker = NodePath.join(home, "userdata", "etra-required");
+    let env: NodeJS.ProcessEnv = {};
+    for (const [index, title] of ["Alpha", "Beta", "Gamma"].entries()) {
+      const workspace = NodePath.join(root, title);
+      yield* fs.makeDirectory(workspace);
+      yield* runCli(["project", "add", workspace, "--title", title, "--base-dir", home]).pipe(
+        Effect.provideService(HostProcess.Environment, env),
+      );
+      const { projects } = yield* readProjects(home).pipe(
+        Effect.provideService(HostProcess.Environment, env),
+      );
+      assert.lengthOf(projects, index + 1);
+      const ids = JSON.stringify(projects.map((project) => project.id));
+      yield* fs.writeFileString(marker, ids);
+      env = {
+        T3_ETRA_PROVIDER_MODE: "normal",
+        T3_ETRA_BRIDGE: NodePath.join(root, "bridge"),
+        T3_ETRA_REGISTRY: NodePath.join(root, "registry"),
+        T3_ETRA_ISOLATE: NodePath.join(root, "isolate"),
+        T3_ETRA_PROJECT_IDS: ids,
+      };
+    }
+    const { projects } = yield* readProjects(home).pipe(
+      Effect.provideService(HostProcess.Environment, env),
+    );
+    assert.deepEqual(projects.map((project) => project.title).toSorted(), [
+      "Alpha",
+      "Beta",
+      "Gamma",
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect(
   "adds, renames, and removes projects, and tracks folders on add, through the V2 project CLI domain",
   () =>

@@ -24,6 +24,53 @@ const makeRecordingSqliteClientLayer = () => {
   return { opened, layer };
 };
 
+it.effect(
+  "keeps the ETRA provider mode across restarts and refuses it on a dedicated profile",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-etraguard-" });
+      const settings = {
+        T3_ETRA_PROJECT_IDS: '["managed"]',
+        T3_ETRA_BRIDGE: root + "/bridge",
+        T3_ETRA_REGISTRY: root + "/registry",
+        T3_ETRA_ISOLATE: root + "/isolate",
+      };
+      const normal = { ...settings, T3_ETRA_PROVIDER_MODE: "normal" };
+      const boot = (file: string, env: NodeJS.ProcessEnv) =>
+        Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerFromPath(root + "/" + file)),
+          Effect.provideService(HostProcess.Environment, env),
+        );
+      yield* boot("mixed", {});
+      assert.isTrue(yield* Effect.isFailure(boot("mixed", normal)));
+      assert.isTrue(
+        yield* Effect.isFailure(boot("trial", { ...settings, T3_ETRA_PROVIDER_MODE: "unknown" })),
+      );
+      yield* boot("trial", settings);
+      const marker = root + "/etra-required";
+      yield* fs.writeFileString(marker, settings.T3_ETRA_PROJECT_IDS);
+      assert.isTrue(yield* Effect.isFailure(boot("trial", normal)));
+      yield* boot("mixed", normal);
+      const dedicated = { ...settings, T3_ETRA_MANAGED_ONLY: "1" };
+      assert.isTrue(yield* Effect.isFailure(boot("mixed", dedicated)));
+      assert.isTrue(
+        yield* Effect.isFailure(boot("dedicated", { ...normal, T3_ETRA_MANAGED_ONLY: "1" })),
+      );
+      yield* boot("dedicated", dedicated);
+      yield* fs.writeFileString(marker, '["other"]');
+      assert.isTrue(yield* Effect.isFailure(boot("mixed", normal)));
+      yield* fs.remove(marker);
+      assert.isTrue(yield* Effect.isFailure(boot("mixed", settings)));
+      assert.isTrue(yield* Effect.isFailure(boot("mixed", normal)));
+      const expanded = { ...normal, T3_ETRA_PROJECT_IDS: '["managed","new"]' };
+      yield* fs.writeFileString(marker, expanded.T3_ETRA_PROJECT_IDS);
+      yield* boot("mixed", expanded);
+      yield* fs.writeFileString(marker, normal.T3_ETRA_PROJECT_IDS);
+      assert.isTrue(yield* Effect.isFailure(boot("mixed", normal)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("upgrades an existing database on a read-write worker connection", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

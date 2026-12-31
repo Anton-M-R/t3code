@@ -14,6 +14,7 @@ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchest
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WorktreeMcpHandoffInput } from "@t3tools/contracts/worktreeMcp";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -392,6 +393,24 @@ const runHandoff = (
 const decodeHandoffInput = Schema.decodeUnknownEffect(WorktreeMcpHandoffInput);
 
 describe("t3_worktree_handoff", () => {
+  it.effect("reports the ETRA writer and refuses worktree handoff before running Git", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { cwd, env, removeBridge } = yield* McpToolkitSupport.etraWriter(projectId);
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      yield* Effect.gen(function* () {
+        expect((yield* service.status(harness.scope)).projectWorkspaceRoot).toBe(cwd);
+        const denied = yield* service
+          .handoff(harness.scope, { branch: "feature/x" }, null)
+          .pipe(Effect.flip);
+        expect(denied.code).toBe("invalid_request");
+        expect(harness.createWorktree).not.toHaveBeenCalled();
+        yield* removeBridge;
+        expect(yield* Effect.isFailure(service.status(harness.scope))).toBe(true);
+      }).pipe(Effect.provideService(HostProcess.Environment, env));
+    }).pipe(Effect.provide(harness.layer), Effect.scoped);
+  });
+
   it.effect("rolls back a late handoff when another run has taken over the thread", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {

@@ -9,6 +9,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
@@ -293,6 +294,15 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
       assert.equal(yield* modeFor(grokInstanceId, "auto"), "auto");
       assert.equal(yield* modeFor(grokInstanceId, "full-access"), "full-access");
       assert.equal(yield* modeFor(providerInstanceId, "auto-accept-edits"), "auto-accept-edits");
+      yield* Effect.gen(function* () {
+        assert.equal(yield* modeFor(grokInstanceId, "full-access"), "approval-required");
+        assert.equal(yield* modeFor(antigravityInstanceId, "full-access"), "auto-accept-edits");
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          T3_ETRA_PROVIDER_MODE: "normal",
+          T3_ETRA_PROJECT_IDS: JSON.stringify([projectId]),
+        }),
+      );
     }),
   );
 });

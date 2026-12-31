@@ -1273,7 +1273,7 @@ it.effect("ProviderSessionManagerV2 closes every live session for a provider ins
   }),
 );
 
-it.effect("does not replace a timed-out ETRA process while its scope is closing", () =>
+it.effect.each(["trial", "normal"])("blocks ETRA %s restarts during a slow shutdown", (mode) =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
     const scopeCloseReached = yield* Deferred.make<void>();
@@ -1296,12 +1296,19 @@ it.effect("does not replace a timed-out ETRA process while its scope is closing"
         threadId,
         providerSessionId,
         modelSelection,
-        runtimePolicy: {
-          ...runtimePolicy,
-          etraWriter: { identity: "1:2", launcher: "/bin/false" },
-        },
+        ...(mode === "normal"
+          ? { runtimePolicy, writerIdentity: "1:2" }
+          : {
+              runtimePolicy: {
+                ...runtimePolicy,
+                etraWriter: { identity: "1:2", launcher: "/bin/false" },
+              },
+            }),
       });
-      yield* open;
+      const session = yield* open;
+      assert.isFalse(
+        session.providerSession.capabilities.sessions.supportsMultipleProviderThreadsPerSession,
+      );
       const release = yield* manager.close(providerSessionId).pipe(Effect.forkChild);
       yield* Deferred.await(scopeCloseReached);
       yield* TestClock.adjust("31 seconds");

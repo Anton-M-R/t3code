@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -426,6 +427,28 @@ const atCeilingClient: McpInvocationContext.McpInvocationScope = {
 const previewOnly = { ...fullAccess, capabilities: new Set(["preview"] as const) };
 
 it.layer(probeServer())("local tool access", (it) => {
+  it.effect("caps normal ETRA agent tools only for bound projects and keeps narrower grants", () =>
+    Effect.gen(function* () {
+      const managed = {
+        T3_ETRA_PROVIDER_MODE: "normal",
+        T3_ETRA_PROJECT_IDS: '["project:mcp-test"]',
+      };
+      yield* Effect.gen(function* () {
+        expect(yield* call("writes_environment", fullAccess, {})).toBe("capability_denied");
+        expect(yield* call("starts_threads", fullAccess, {})).toBe("auto-accept-edits/default");
+        expect(yield* call("starts_threads", supervised, {})).toBe("approval-required/default");
+        expect(yield* call("writes_environment", fullAccessClient, {})).toBe("ran");
+      }).pipe(Effect.provideService(HostProcess.Environment, managed));
+      expect(
+        yield* call("writes_environment", fullAccess, {}).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            ...managed,
+            T3_ETRA_PROJECT_IDS: '["other"]',
+          }),
+        ),
+      ).toBe("ran");
+    }),
+  );
   it.effect.each([
     ["reads", ended, {}, "ran"],
     ["reads", readOnlyClient, {}, "ran"],

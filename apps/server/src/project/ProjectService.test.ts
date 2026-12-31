@@ -441,60 +441,74 @@ it.layer(layerTest)("ProjectService", (it) => {
     }),
   );
 
-  it.effect("a dedicated ETRA server keeps its bound project and its folder", () =>
-    Effect.gen(function* () {
-      const service = yield* ProjectService.ProjectService;
-      const projectId = ProjectId.make("project:bound");
-      const cmd = CommandId.make;
-      yield* service.create({
-        commandId: cmd("bind"),
-        projectId,
-        title: "Bound",
-        workspaceRoot: "/work/bound",
-      });
-      yield* Effect.gen(function* () {
-        const renamed = yield* service.update({
-          commandId: cmd("rename"),
+  it.effect.each(["dedicated", "normal"])(
+    "ETRA %s keeps its bound project and its folder",
+    (mode) =>
+      Effect.gen(function* () {
+        const service = yield* ProjectService.ProjectService;
+        const projectId = ProjectId.make("project:bound");
+        const cmd = CommandId.make;
+        yield* service.create({
+          commandId: cmd("bind"),
           projectId,
-          title: "Renamed",
+          title: "Bound",
+          workspaceRoot: "/work/bound",
         });
-        assert.equal(renamed.title, "Renamed");
-        for (const change of [
-          service.create({
+        yield* Effect.gen(function* () {
+          const renamed = yield* service.update({
+            commandId: cmd("rename"),
+            projectId,
+            title: "Renamed",
+          });
+          assert.equal(renamed.title, "Renamed");
+          const create = service.create({
             commandId: cmd("create"),
             projectId: ProjectId.make("project:other"),
             title: "Other",
             workspaceRoot: "/work/other",
-          }),
-          service.update({
-            commandId: cmd("move"),
-            projectId,
-            workspaceRoot: "/work/moved",
-            moveThreadFolders: true,
-          }),
-          service.update({
-            commandId: cmd("track"),
-            projectId,
-            trackFolders: [{ path: "/work/api", name: "API" }],
-          }),
-          service.update({
-            commandId: cmd("replace"),
-            projectId,
-            trackedFolders: [{ path: "/work/api", name: "API" }],
-          }),
-          service.delete({ commandId: cmd("delete"), projectId }),
-        ]) {
-          const result = yield* Effect.result(change);
-          if (result._tag === "Success") return assert.fail("changed the ETRA project binding");
-          assert.match(result.failure.message, /ETRA/);
-        }
-        const { projects } = yield* service.snapshot;
-        assert.deepEqual(
-          projects.map((p) => p.workspaceRoot),
-          ["/work/bound"],
+          });
+          if (mode === "normal") yield* create;
+          for (const change of [
+            ...(mode === "dedicated" ? [create] : []),
+            service.update({
+              commandId: cmd("move"),
+              projectId,
+              workspaceRoot: "/work/moved",
+              moveThreadFolders: true,
+            }),
+            service.update({
+              commandId: cmd("track"),
+              projectId,
+              trackFolders: [{ path: "/work/api", name: "API" }],
+            }),
+            service.update({
+              commandId: cmd("replace"),
+              projectId,
+              trackedFolders: [{ path: "/work/api", name: "API" }],
+            }),
+            service.delete({ commandId: cmd("delete"), projectId }),
+          ]) {
+            const result = yield* Effect.result(change);
+            if (result._tag === "Success") return assert.fail("changed the ETRA project binding");
+            assert.match(result.failure.message, /ETRA/);
+          }
+          const { projects } = yield* service.snapshot;
+          assert.deepEqual(
+            projects.map((p) => p.workspaceRoot).toSorted(),
+            mode === "normal" ? ["/work/bound", "/work/other"] : ["/work/bound"],
+          );
+        }).pipe(
+          Effect.provideService(
+            HostProcess.Environment,
+            mode === "dedicated"
+              ? { T3_ETRA_MANAGED_ONLY: "1" }
+              : {
+                  T3_ETRA_PROVIDER_MODE: "normal",
+                  T3_ETRA_PROJECT_IDS: JSON.stringify([projectId]),
+                },
+          ),
         );
-      }).pipe(Effect.provideService(HostProcess.Environment, { T3_ETRA_MANAGED_ONLY: "1" }));
-    }),
+      }),
   );
 
   it.effect("keeps a valid tracked folder list and refuses the others", () =>
