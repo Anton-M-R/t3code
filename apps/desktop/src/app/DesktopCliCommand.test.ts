@@ -212,7 +212,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
     }),
   );
 
-  it.effect("ETRA Workbench keeps its own launcher and never touches the official t3", () =>
+  it.effect("t3etra keeps its own launcher and never touches the official t3", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };
       const fs = yield* FileSystem.FileSystem;

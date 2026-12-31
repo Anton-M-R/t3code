@@ -389,7 +389,7 @@ function getAutoUpdateDisabledReason(args: {
 }): string | null {
   // Every T3 Code feed serves the official app, which would replace the fork.
   if (args.isEtraBuild) {
-    return "ETRA Workbench does not update itself. Rebuild it from the fork.";
+    return "t3etra does not update itself. Rebuild it from the fork.";
   }
   if (args.policy.mode === "off") {
     return args.policy.message ?? "Updates are turned off on this machine.";

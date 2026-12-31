@@ -12,6 +12,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Version output must flush before Electron exits, without acquiring the runtime.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The hand-over runs before Electron is ready.
+import * as NodeChildProcess from "node:child_process";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -53,6 +55,7 @@ import * as DesktopBackendPool from "./backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "./backend/DesktopLocalEnvironmentAuth.ts";
 import * as DesktopNetworkInterfaces from "./backend/DesktopNetworkInterfaces.ts";
 import * as DesktopEnvironment from "./app/DesktopEnvironment.ts";
+import * as EtraBuild from "./app/etraBuild.ts";
 import * as DesktopManagedPolicy from "./app/DesktopManagedPolicy.ts";
 import * as DesktopLifecycle from "./app/DesktopLifecycle.ts";
 import * as DesktopLinuxUrlHandler from "./app/DesktopLinuxUrlHandler.ts";
@@ -95,6 +98,16 @@ if (process.argv.includes("--version")) {
   } catch (error) {
     if (!(error instanceof Error) || !("code" in error) || error.code !== "EPIPE") throw error;
   }
+  Electron.app.exit(0);
+}
+
+const etraStartScript = EtraBuild.startScript(
+  Electron.app.getName(),
+  NodeOS.homedir(),
+  process.env,
+);
+if (etraStartScript !== null) {
+  NodeChildProcess.spawn(etraStartScript, { detached: true, stdio: "ignore" }).unref();
   Electron.app.exit(0);
 }
 

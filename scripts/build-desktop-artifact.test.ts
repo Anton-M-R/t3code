@@ -368,7 +368,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
-  it.effect("builds ETRA Workbench apart from the official app and without an update feed", () =>
+  it.effect("builds t3etra apart from the official app and without an update feed", () =>
     Effect.gen(function* () {
       const official = yield* createBuildConfig(
         "mac",
@@ -384,7 +384,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.isNotNull(official.publish);
       assert.isNull(config.publish);
       assert.equal(config.appId, "local.etra.t3code");
-      assert.equal(config.productName, "ETRA Workbench");
+      assert.equal(config.productName, "t3etra");
       // Claiming t3code:// or web links would take sign-in links from the official app.
       const mac = config.mac as { readonly extendInfo: Record<string, unknown> };
       assert.notProperty(mac, "protocols");
@@ -400,7 +400,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
-  it.effect("accepts ETRA Workbench only as a fresh, unsigned Mac build", () =>
+  it.effect("accepts t3etra only as a fresh, unsigned Mac build", () =>
     Effect.gen(function* () {
       const resolve = (platform: "mac" | "linux", signed: boolean, skipBuild = false) =>
         resolveBuildOptions({

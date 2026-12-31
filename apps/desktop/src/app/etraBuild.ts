@@ -1,5 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Pre-ready startup must not yield, and Effect's Node FileSystem is async.
 import * as NodeFS from "node:fs";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Same pre-ready startup.
+import * as NodePath from "node:path";
 
 import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
@@ -7,7 +9,7 @@ import * as Schema from "effect/Schema";
 
 export const ETRA_APP_ID = "local.etra.t3code";
 /** Also the packaged app's `productName`, which is how a running build recognizes itself. */
-export const ETRA_PRODUCT_NAME = "ETRA Workbench";
+export const ETRA_PRODUCT_NAME = "t3etra";
 
 export class EtraHomeError extends Schema.TaggedError<EtraHomeError>()("EtraHomeError", {
   home: Schema.String,
@@ -77,4 +79,18 @@ export function resolveEtraHome(
     if (officialDataIds.some((id) => id !== undefined && ids.includes(id))) return null;
   }
   return home;
+}
+
+/**
+ * A start from the Dock or Finder carries no ETRA settings. The owner's start script checks the
+ * profile and runs this app again with them and with T3CODE_HOME.
+ */
+export function startScript(
+  appName: string,
+  homeDirectory: string,
+  env: Readonly<Record<string, string | undefined>>,
+): string | null {
+  if (appName !== ETRA_PRODUCT_NAME || env.T3CODE_HOME) return null;
+  const script = NodePath.join(homeDirectory, "Library/Application Support/t3etra/start");
+  return NodeFS.existsSync(script) ? script : null;
 }

@@ -343,7 +343,7 @@ describe("DesktopBackendConfiguration", () => {
             Layer.provideMerge(DesktopAppSettings.layerTest()),
             Layer.provideMerge(DesktopWslEnvironment.layerTest()),
             Layer.provideMerge(DesktopWslServerTree.layerTest()),
-            Layer.provideMerge(layerEnvironment(baseDir, { appName: "ETRA Workbench" })),
+            Layer.provideMerge(layerEnvironment(baseDir, { appName: "t3etra" })),
           ),
         ),
         Effect.provideService(HostProcess.Environment, hostEnv),

@@ -78,9 +78,9 @@ describe("DesktopEnvironment", () => {
     }),
   );
 
-  it.effect("keeps every ETRA Workbench path away from the official install", () =>
+  it.effect("keeps every t3etra path away from the official install", () =>
     Effect.gen(function* () {
-      const etra = { isPackaged: true, appName: "ETRA Workbench" };
+      const etra = { isPackaged: true, appName: "t3etra" };
       const paths = Effect.fnUntraced(function* (
         overrides: Partial<DesktopEnvironment.MakeDesktopEnvironmentInput>,
         env?: Record<string, string>,
@@ -95,13 +95,13 @@ describe("DesktopEnvironment", () => {
       }, Effect.provide(NodeServices.layer));
 
       assert.deepEqual(yield* paths(etra), {
-        name: "ETRA Workbench",
+        name: "t3etra",
         stateDir: "/Users/alice/Library/Application Support/ETRA Fork/t3/userdata",
         appDataDirectory: "/Users/alice/Library/Application Support/ETRA Fork/t3/desktop",
         profile: "/Users/alice/Library/Application Support/ETRA Fork/t3/desktop/t3code-v2",
       });
       assert.deepEqual(yield* paths(etra, { T3CODE_HOME: "/private/etra" }), {
-        name: "ETRA Workbench",
+        name: "t3etra",
         stateDir: "/private/etra/userdata",
         appDataDirectory: "/private/etra/desktop",
         profile: "/private/etra/desktop/t3code-v2",
@@ -141,7 +141,7 @@ describe("DesktopEnvironment", () => {
       const start = (T3CODE_HOME?: string) =>
         Effect.exit(
           makeEnvironment(
-            { isPackaged: true, appName: "ETRA Workbench", homeDirectory: user },
+            { isPackaged: true, appName: "t3etra", homeDirectory: user },
             { T3CODE_HOME },
           ),
         );
@@ -178,7 +178,7 @@ describe("DesktopEnvironment", () => {
   it.effect("ignores development overrides in a packaged ETRA build", () =>
     Effect.gen(function* () {
       const environment = yield* makeEnvironment(
-        { isPackaged: true, appName: "ETRA Workbench" },
+        { isPackaged: true, appName: "t3etra" },
         {
           T3CODE_HOME: "/private/etra",
           VITE_DEV_SERVER_URL: "http://localhost:5173",

@@ -94,20 +94,22 @@ vp run dist:desktop:win
 
 Run `vp run dist:desktop:artifact --help` for `--arch`, `--signed`, and `--keep-stage`.
 
-### ETRA Workbench (fork app)
+### t3etra (fork app)
 
-`node_modules/.bin/vp run dist:desktop:etra` writes an unsigned local Mac app to `release/etra/mac-arm64/ETRA Workbench.app` (`release/etra/mac/` on Intel). It runs beside the official app and never updates itself: rebuild to update. Do not distribute it.
+`node_modules/.bin/vp run dist:desktop:etra` writes an unsigned local Mac app to `release/etra/mac-arm64/t3etra.app` (`release/etra/mac/` on Intel). It runs beside the official app and never updates itself: rebuild to update. Do not distribute it.
 
 - `T3CODE_HOME` holds all of its state, including the Chromium profile, and defaults to `~/Library/Application Support/ETRA Fork/t3`. The app refuses to start on a relative path, or on a home that leads to the official app's data, also through a symlink or a different letter case.
-- The local server inherits the app's environment, so pass `T3_ETRA_*` by running `Contents/MacOS/ETRA Workbench` directly.
+- The local server inherits the app's environment, so pass `T3_ETRA_*` by running `Contents/MacOS/t3etra` directly.
 - It never installs or removes the global `t3` command, and does not pass `T3CODE_HOME` to agents or terminals. There, `t3` reaches the official app. Its own launcher is `bin/t3` in its home.
 - It does not claim `t3code://` links, so sign-in flows that return through one open the official app.
-- Each rebuild has a new ad hoc signature, so macOS can ask again for Keychain access and privacy permissions.
+- Each rebuild has a new ad hoc signature, so macOS asks again for Keychain access and privacy permissions. To keep them, sign every build with the same Apple Development certificate: `codesign --force --deep --sign <identity> t3etra.app`.
+- A start without `T3CODE_HOME`, as from the Dock, runs `~/Library/Application Support/t3etra/start` if it exists and quits. That script must start the app again with `T3CODE_HOME` and the `T3_ETRA_*` settings.
+- T3 Connect needs the build settings from `.env`. Run `cp .env.example .env` before you build.
 
 Check a build on a temporary home before you use it:
 
 ```sh
-node scripts/smoke-desktop-app.ts --executable "release/etra/mac-arm64/ETRA Workbench.app/Contents/MacOS/ETRA Workbench"
+node scripts/smoke-desktop-app.ts --executable "release/etra/mac-arm64/t3etra.app/Contents/MacOS/t3etra"
 ```
 
 ### Linux AppImage prerequisites

@@ -1099,9 +1099,9 @@ describe("DesktopUpdates under a managed policy", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect("never checks from ETRA Workbench, whatever feed the machine configures", () => {
+  it.effect("never checks from t3etra, whatever feed the machine configures", () => {
     const harness = makeHarness({
-      appName: "ETRA Workbench",
+      appName: "t3etra",
       env: { T3CODE_HOME: "/tmp/t3-desktop-updates-etra", T3CODE_DESKTOP_MOCK_UPDATES: "true" },
       policy: managed({ feedUrl: "https://updates.example.com/t3code" }),
     });

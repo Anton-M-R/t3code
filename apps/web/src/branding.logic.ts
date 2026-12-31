@@ -11,6 +11,11 @@ export function formatAppDisplayName(input: {
   return `${input.baseName} (${input.stageLabel})`;
 }
 
+/** The rest of the app name, shown next to the T3 logo. */
+export function resolveWordmarkSuffix(baseName: string): string {
+  return baseName.replace(/^T3\s*/i, "");
+}
+
 export function resolveHostedAppChannelLabel(channel: string | null | undefined): string | null {
   const normalized = channel?.trim().toLowerCase();
   // oxlint-disable-next-line t3code/no-untranslated-copy -- release channel name, part of the product name

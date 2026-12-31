@@ -287,7 +287,7 @@ export const make = Effect.gen(function* () {
   // official app's link.
   if (environment.isEtraBuild) {
     const unavailable = Effect.fail(
-      fail(`ETRA Workbench leaves t3 to the official app. Run its own launcher at ${launcher}.`),
+      fail(`t3etra leaves t3 to the official app. Run its own launcher at ${launcher}.`),
     );
     return DesktopCliCommand.of({
       state: exists(launcher).pipe(
