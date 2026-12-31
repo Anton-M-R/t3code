@@ -100,7 +100,7 @@ Run `vp run dist:desktop:artifact --help` for `--arch`, `--signed`, and `--keep-
 
 - `T3CODE_HOME` holds all of its state, including the Chromium profile, and defaults to `~/Library/Application Support/ETRA Fork/t3`. The app refuses to start on a relative path, or on a home that leads to the official app's data, also through a symlink or a different letter case.
 - The local server inherits the app's environment, so pass `T3_ETRA_*` by running `Contents/MacOS/ETRA Workbench` directly.
-- It never installs or removes the global `t3` command. Its own launcher is `bin/t3` in its home.
+- It never installs or removes the global `t3` command, and does not pass `T3CODE_HOME` to agents or terminals. There, `t3` reaches the official app. Its own launcher is `bin/t3` in its home.
 - It does not claim `t3code://` links, so sign-in flows that return through one open the official app.
 - Each rebuild has a new ad hoc signature, so macOS can ask again for Keychain access and privacy permissions.
 

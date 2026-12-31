@@ -64,6 +64,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
+import * as EtraWorkspace from "../workspace/EtraWorkspace.ts";
 import * as LayoutCommandApprovals from "../workspace/LayoutCommandApprovals.ts";
 import {
   layerThreadWorktreeRestore,
@@ -2275,6 +2276,25 @@ it.layer(
       expect(spawnInput.env.ZELLIJ_SESSION_NAME).toBeUndefined();
       expect(spawnInput.env.ZELLIJ_CONFIG_DIR).toBe("/home/user/.config/zellij");
       expect(ptyAdapter.spawnInputs[1]?.env.TMUX_PANE).toBe("%9");
+    }),
+  );
+
+  it.effect("keeps the ETRA settings out of ordinary project terminals", () =>
+    Effect.gen(function* () {
+      const env = {
+        T3_ETRA_PROVIDER_MODE: "normal",
+        T3_ETRA_REGISTRY: "/private/registry",
+        T3_ETRA_BRIDGE: "/private/bridge",
+        T3_ETRA_ISOLATE: "/private/isolate",
+        T3_ETRA_PROJECT_IDS: '["managed"]',
+      };
+      const { manager, ptyAdapter } = yield* createManager(5, { env }).pipe(
+        Effect.provide(layerWithHostPlatform("darwin")),
+      );
+      yield* manager.open({ ...openInput(), [EtraWorkspace.terminalWriter]: null });
+
+      const shell = ptyAdapter.spawnInputs[0]!.env;
+      expect(Object.keys(shell).filter((key) => key.startsWith("T3_ETRA_"))).toEqual([]);
     }),
   );
 

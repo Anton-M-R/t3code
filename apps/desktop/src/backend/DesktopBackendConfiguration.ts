@@ -588,10 +588,10 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         ELECTRON_RUN_AS_NODE: "1",
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
-        // Agents run `t3`, which otherwise falls back to the official ~/.t3. The server also reads
-        // the development URL itself.
+        // The bootstrap carries the home. In the environment it would reach agents, and the official
+        // `t3` would then open this database. The server also reads the development URL itself.
         ...(environment.isEtraBuild
-          ? { T3CODE_HOME: environment.baseDir, VITE_DEV_SERVER_URL: undefined }
+          ? { T3CODE_HOME: undefined, VITE_DEV_SERVER_URL: undefined }
           : {}),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
       },

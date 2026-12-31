@@ -314,7 +314,7 @@ describe("DesktopBackendConfiguration", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.effect("resolvePrimary gives the ETRA backend its settings and its own T3 home", () =>
+  it.effect("resolvePrimary keeps the ETRA home out of the environment that agents inherit", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const baseDir = yield* fileSystem.makeTempDirectoryScoped({
@@ -327,7 +327,11 @@ describe("DesktopBackendConfiguration", () => {
         T3_ETRA_BRIDGE: "/etra/bridge",
         T3_ETRA_ISOLATE: "/etra/isolate",
       };
-      const hostEnv = { ...etraEnv, VITE_DEV_SERVER_URL: "http://localhost:5173" };
+      const hostEnv = {
+        ...etraEnv,
+        T3CODE_HOME: baseDir,
+        VITE_DEV_SERVER_URL: "http://localhost:5173",
+      };
 
       const config = yield* Effect.gen(function* () {
         const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
@@ -349,8 +353,11 @@ describe("DesktopBackendConfiguration", () => {
         ...(config.extendEnv ? hostEnv : {}),
         ...config.env,
       };
-      assert.isUndefined(backendEnv.VITE_DEV_SERVER_URL);
-      assert.deepInclude(backendEnv, { ...etraEnv, T3CODE_HOME: baseDir });
+      assert.deepInclude(backendEnv, {
+        ...etraEnv,
+        T3CODE_HOME: undefined,
+        VITE_DEV_SERVER_URL: undefined,
+      });
       assert.equal(config.bootstrap.t3Home, baseDir);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
