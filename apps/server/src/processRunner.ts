@@ -35,6 +35,11 @@ export interface ProcessRunInput {
   readonly pollSemaphore?: Semaphore.Semaphore | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly stdin?: string | undefined;
+  /**
+   * `false` keeps the command in the server's session. A detached one leads its own session, so
+   * opening a terminal that has no owner takes it, and exiting then hangs it up.
+   */
+  readonly detached?: false | undefined;
   /** Receives every stdout chunk, including bytes beyond the buffered output limit. */
   readonly onStdoutChunk?: ((chunk: Uint8Array) => void) | undefined;
   /** Runs after successful spawn, before cancellation can interrupt acquisition. */
@@ -342,6 +347,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
         : ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             ...options,
             shell: spawnCommand.shell,
+            ...(input.detached === false ? { detached: false } : {}),
             ...(!spawnCommand.shell &&
             runsGitWithoutConsole(hostPlatform, spawnCommand.command, spawnCommand.args)
               ? { detached: true, windowsHide: true }

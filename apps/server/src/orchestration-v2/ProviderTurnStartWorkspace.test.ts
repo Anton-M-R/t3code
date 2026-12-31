@@ -671,17 +671,6 @@ echo '{"managed":true,"cwd":"${writer}","checkpoint":"saved"}'
     vi.stubEnv("T3_ETRA_PROJECT_IDS", JSON.stringify([thread.projectId]));
     vi.stubEnv("T3_ETRA_REGISTRY", baseDir + "/registry");
     assert.isTrue(yield* Effect.isFailure(manager.open(input)));
-    // First: under load on macOS, a terminal opened right after another ends can start hung up.
-    const launch = yield* prepare(input);
-    const opened = yield* manager.open(launch.input);
-    assert.include(opened.history, "not saved: .env");
-    yield* manager.write({
-      ...input,
-      data: `echo allowed > inside; echo forbidden > "${workspaceRoot}/outside"; exit\r`,
-    });
-    yield* Deferred.await(exited);
-    assert.equal(yield* fs.readFileString(writer + "/inside"), "allowed\n");
-    assert.isFalse(yield* fs.exists(workspaceRoot + "/outside"));
     const stale = { ...input, terminalId: "stale" };
     yield* manager.open((yield* prepare(stale)).input);
     yield* fs.rename(writer, writer + "-old");
@@ -697,6 +686,16 @@ echo '{"managed":true,"cwd":"${writer}","checkpoint":"saved"}'
       { ...replacement.input, restartIfNotRunning: true },
       () => Effect.void,
     );
+    const launch = yield* prepare(input);
+    const opened = yield* manager.open(launch.input);
+    assert.include(opened.history, "not saved: .env");
+    yield* manager.write({
+      ...input,
+      data: `echo allowed > inside; echo forbidden > "${workspaceRoot}/outside"; exit\r`,
+    });
+    yield* Deferred.await(exited);
+    assert.equal(yield* fs.readFileString(writer + "/inside"), "allowed\n");
+    assert.isFalse(yield* fs.exists(workspaceRoot + "/outside"));
   }).pipe(
     Effect.provide(
       Layer.mergeAll(NodePtyAdapter.layer, ProcessRunner.layer).pipe(Layer.provideMerge(layerTest)),

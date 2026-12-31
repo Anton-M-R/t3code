@@ -1,3 +1,6 @@
+import * as NodeModule from "node:module";
+import * as NodeTty from "node:tty";
+
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -1007,6 +1010,35 @@ it.layer(
       expect(yield* manager.writeAuthorized({ ...target, data: "guarded" }, canWrite)).toBe(true);
       expect(process.writes).toEqual(["first", "last", "guarded"]);
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "leaves a new terminal connected when it checks for a ready shell",
+    () =>
+      Effect.gen(function* () {
+        // No process owns this terminal yet, as while its shell is still starting.
+        const native: { readonly master: number; readonly slave: number; readonly pty: string } =
+          NodeModule.createRequire(import.meta.url)("node-pty").native.open(80, 24);
+        const master = new NodeTty.ReadStream(native.master);
+        const terminal = new NodeTty.ReadStream(native.slave);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            terminal.destroy();
+            master.destroy();
+          }),
+        );
+        terminal.setRawMode(true);
+        expect(NodeTty.isatty(native.slave)).toBe(true);
+        const { manager, ptyAdapter } = yield* createManager();
+        yield* manager.open(openInput());
+        Object.assign(ptyAdapter.processes[0]!, { device: native.pty });
+        yield* manager.write({
+          threadId: "thread-1",
+          terminalId: DEFAULT_TERMINAL_ID,
+          data: `echo ${"x".repeat(5_000)}\r`,
+        });
+        expect(NodeTty.isatty(native.slave)).toBe(true);
+      }),
   );
 
   it.effect.each(["raw", "close", "deadline"] as const)(
